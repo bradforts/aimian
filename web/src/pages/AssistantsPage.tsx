@@ -28,6 +28,7 @@ import {
   type CreateAssistantInput,
   type EffectiveToolItem,
   type ProviderItem,
+  type UpdateAssistantInput,
 } from '../lib/api';
 
 interface AssistantsPageProps {
@@ -116,18 +117,20 @@ function buildDecisionPolicy(
   }
 
   if (form.writeGuardrailEnabled) {
+    const wgConf = Number(form.writeGuardrailMinConfidence);
     next.writeGuardrail = {
       instructions: form.writeGuardrailInstructions.trim() || DEFAULT_GUARDRAIL_INSTRUCTIONS,
-      minConfidence: Math.min(1, Math.max(0, Number(form.writeGuardrailMinConfidence) || 0.85)),
+      minConfidence: Math.min(1, Math.max(0, Number.isFinite(wgConf) ? wgConf : 0.85)),
     };
   }
 
   const existingQuestions = existing?.routing?.questions;
   if (form.skipSmallTalkEnabled && form.decisionProviderId) {
     const skipKey = existing?.skipRule?.questionKey || DEFAULT_SKIP_QUESTION_KEY;
+    const skipThresh = Number(form.skipThreshold);
     next.skipRule = {
       questionKey: skipKey,
-      threshold: Math.min(1, Math.max(0, Number(form.skipThreshold) || 0.85)),
+      threshold: Math.min(1, Math.max(0, Number.isFinite(skipThresh) ? skipThresh : 0.85)),
       ...(existing?.skipRule?.expectedChoice
         ? { expectedChoice: existing.skipRule.expectedChoice }
         : {}),
@@ -149,7 +152,7 @@ function buildDecisionPolicy(
   }
 
   if (Object.keys(next).length === 0) {
-    return existing ? {} : undefined;
+    return undefined;
   }
   return next;
 }
@@ -284,25 +287,35 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
     }
 
     const decisionPolicy = buildDecisionPolicy(form, editingAssistant?.decisionPolicy);
-    const payload: CreateAssistantInput = {
+    const trimmedModelOverride = form.modelOverride.trim();
+    const basePayload = {
       name,
       appId,
       chatProviderId: form.chatProviderId,
       systemPrompt: form.systemPrompt,
       allowedNamespaces: form.allowedNamespaces,
-      ...(form.modelOverride.trim() ? { modelOverride: form.modelOverride.trim() } : {}),
-      ...(form.decisionProviderId ? { decisionProviderId: form.decisionProviderId } : {}),
-      ...(decisionPolicy !== undefined ? { decisionPolicy } : {}),
     };
 
     setSubmitting(true);
     try {
       if (editingAssistant) {
-        const updated = await updateAssistant(editingAssistant.id, payload);
+        const updatePayload: UpdateAssistantInput = {
+          ...basePayload,
+          modelOverride: trimmedModelOverride || null,
+          decisionProviderId: form.decisionProviderId || null,
+          decisionPolicy: decisionPolicy ?? null,
+        };
+        const updated = await updateAssistant(editingAssistant.id, updatePayload);
         setAssistants((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
         toast.success('บันทึกการแก้ไขผู้ช่วยแล้ว', updated.name);
       } else {
-        const created = await createAssistant(payload);
+        const createPayload: CreateAssistantInput = {
+          ...basePayload,
+          ...(trimmedModelOverride ? { modelOverride: trimmedModelOverride } : {}),
+          ...(form.decisionProviderId ? { decisionProviderId: form.decisionProviderId } : {}),
+          ...(decisionPolicy !== undefined ? { decisionPolicy } : {}),
+        };
+        const created = await createAssistant(createPayload);
         setAssistants((prev) => [...prev, created]);
         toast.success('สร้างผู้ช่วย AI เรียบร้อยแล้ว', created.name);
       }

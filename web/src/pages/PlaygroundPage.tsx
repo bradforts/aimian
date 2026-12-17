@@ -22,6 +22,7 @@ import {
   Trash2,
   User,
   Wrench,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -80,6 +81,12 @@ interface EditableQuestion {
 }
 
 const SAMPLE_THAI_DECISION_INPUT = 'ช่วยสร้างงานทำหน้า Login ให้กวิน ส่งพรุ่งนี้ 16:00';
+
+const STALE_APPROVAL_ERROR_CODES = new Set([
+  'approval_expired',
+  'approval_conflict',
+  'approval_not_found',
+]);
 
 const RUNTIME_KEY_STORAGE_PREFIX = 'aimian_playground_runtime_key:';
 
@@ -474,6 +481,7 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       applyOrchestratorResult(res);
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : 'ส่งข้อความไม่สำเร็จ';
+      setComposerText((prev) => (prev === '' ? trimmed : prev));
       setChatError(msg);
       toast.error(msg);
     } finally {
@@ -486,6 +494,33 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       e.preventDefault();
       void handleSendMessage();
     }
+  }
+
+  function clearPendingApprovalCard() {
+    setPendingApproval(null);
+    setApprovalError(null);
+    setEditArgsOpen(false);
+    setRejectReason('');
+  }
+
+  function handleApprovalResolutionError(err: unknown, toolName: string, fallbackMessage: string) {
+    const msg = err instanceof ApiError ? err.message : fallbackMessage;
+    if (err instanceof ApiError && STALE_APPROVAL_ERROR_CODES.has(err.code)) {
+      clearPendingApprovalCard();
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `note_${Date.now()}`,
+          role: 'system-note',
+          text: `ไม่สามารถดำเนินการคำสั่ง ${toolName} ได้: ${msg}`,
+          createdAt: new Date().toISOString(),
+        },
+      ]);
+      toast.error(msg);
+      return;
+    }
+    setApprovalError(msg);
+    toast.error(msg);
   }
 
   async function handleConfirmPendingApproval() {
@@ -512,7 +547,7 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       }
     }
 
-    const extUser = externalUserId.trim() || pendingApproval.externalUserId || 'console-user';
+    const extUser = pendingApproval.externalUserId || externalUserId.trim() || 'console-user';
     const upstreamAuth = buildUpstreamAuthMap(upstreamRows);
 
     setResolvingApproval('confirm');
@@ -541,9 +576,7 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       applyOrchestratorResult(res);
       toast.success('อนุมัติและดำเนินการคำสั่งเรียบร้อยแล้ว');
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'อนุมัติคำสั่งไม่สำเร็จ';
-      setApprovalError(msg);
-      toast.error(msg);
+      handleApprovalResolutionError(err, pendingApproval.toolName, 'อนุมัติคำสั่งไม่สำเร็จ');
     } finally {
       setResolvingApproval(null);
     }
@@ -557,7 +590,7 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       return;
     }
 
-    const extUser = externalUserId.trim() || pendingApproval.externalUserId || 'console-user';
+    const extUser = pendingApproval.externalUserId || externalUserId.trim() || 'console-user';
     const upstreamAuth = buildUpstreamAuthMap(upstreamRows);
     const reasonText = rejectReason.trim();
 
@@ -587,9 +620,7 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
       applyOrchestratorResult(res);
       toast.info('ปฏิเสธคำสั่งเรียบร้อยแล้ว');
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : 'ปฏิเสธคำสั่งไม่สำเร็จ';
-      setApprovalError(msg);
-      toast.error(msg);
+      handleApprovalResolutionError(err, pendingApproval.toolName, 'ปฏิเสธคำสั่งไม่สำเร็จ');
     } finally {
       setResolvingApproval(null);
     }
@@ -1183,9 +1214,20 @@ export function PlaygroundPage({ initialAssistantId }: PlaygroundPageProps) {
                         </div>
                       </div>
 
-                      <div className="inline-flex items-center gap-1 self-start rounded-full border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800">
-                        <Clock className="h-3 w-3" />
-                        <span>หมดอายุ {formatExpiryTime(pendingApproval.expiresAt)}</span>
+                      <div className="flex flex-wrap items-center gap-2 self-start">
+                        <div className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white px-2.5 py-1 text-[11px] font-medium text-amber-800">
+                          <Clock className="h-3 w-3" />
+                          <span>หมดอายุ {formatExpiryTime(pendingApproval.expiresAt)}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={clearPendingApprovalCard}
+                          disabled={resolvingApproval !== null}
+                          className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-white/80 px-2.5 py-1 text-[11px] font-medium text-amber-800 transition-colors hover:bg-white hover:text-amber-950 disabled:opacity-50"
+                        >
+                          <X className="h-3 w-3" />
+                          <span>ปิดการ์ด</span>
+                        </button>
                       </div>
                     </div>
 

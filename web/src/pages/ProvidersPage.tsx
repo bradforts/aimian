@@ -456,6 +456,7 @@ export function ProvidersPage() {
       const message =
         err instanceof ApiError ? err.message : 'ไม่สามารถตั้งเป็นค่าเริ่มต้นได้';
       toast.error('อัปเดตไม่สำเร็จ', message);
+      void fetchProviders(true);
     } finally {
       setUpdatingDefaultId(null);
     }

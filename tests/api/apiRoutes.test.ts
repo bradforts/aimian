@@ -527,6 +527,99 @@ describe('Aimian HTTP API routes', () => {
     expect(delAst.statusCode).toBe(200);
   });
 
+  it('clears modelOverride and decisionProviderId when PATCH /v1/assistants/:id receives null', async () => {
+    const chatRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Clear Test Chat',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: `${mocks.chatOrigin}/v1`,
+        defaultModel: 'mock-chat-model',
+        apiKey: 'sk-clear-chat',
+      },
+    });
+    expect(chatRes.statusCode).toBe(201);
+    const chatProviderId = chatRes.json().id as string;
+
+    const decRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Clear Test Decision',
+        role: 'decision',
+        adapter: 'gemini-decision-2',
+        baseUrl: `${mocks.decisionOrigin}/v1`,
+        defaultModel: 'gemini-decision-2',
+        apiKey: 'sk-clear-dec',
+      },
+    });
+    expect(decRes.statusCode).toBe(201);
+    const decisionProviderId = decRes.json().id as string;
+
+    const astRes = await app.inject({
+      method: 'POST',
+      url: '/v1/assistants',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        appId: 'taskflow',
+        name: 'Clearable Assistant',
+        systemPrompt: 'Initial prompt',
+        chatProviderId,
+        modelOverride: 'gpt-4.1-mini',
+        decisionProviderId,
+      },
+    });
+    expect(astRes.statusCode).toBe(201);
+    expect(astRes.json().modelOverride).toBe('gpt-4.1-mini');
+    expect(astRes.json().decisionProviderId).toBe(decisionProviderId);
+    const assistantId = astRes.json().id as string;
+
+    const patchRes = await app.inject({
+      method: 'PATCH',
+      url: `/v1/assistants/${assistantId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        modelOverride: null,
+        decisionProviderId: null,
+      },
+    });
+    expect(patchRes.statusCode).toBe(200);
+    expect(patchRes.json().modelOverride).toBeUndefined();
+    expect(patchRes.json().decisionProviderId).toBeUndefined();
+
+    const getRes = await app.inject({
+      method: 'GET',
+      url: `/v1/assistants/${assistantId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    expect(getRes.statusCode).toBe(200);
+    expect(getRes.json().modelOverride).toBeUndefined();
+    expect(getRes.json().decisionProviderId).toBeUndefined();
+
+    // Decision provider is no longer referenced, so deletion without ?force=true succeeds
+    const delDec = await app.inject({
+      method: 'DELETE',
+      url: `/v1/providers/${decisionProviderId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    expect(delDec.statusCode).toBe(200);
+
+    await app.inject({
+      method: 'DELETE',
+      url: `/v1/assistants/${assistantId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    await app.inject({
+      method: 'DELETE',
+      url: `/v1/providers/${chatProviderId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+  });
+
   it('supports MCP API specs (OpenAPI & manifest), external Streamable HTTP MCP servers, and tool policy overrides', async () => {
     const openapiRes = await app.inject({
       method: 'POST',

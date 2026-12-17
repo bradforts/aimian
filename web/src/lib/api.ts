@@ -321,7 +321,13 @@ export interface CreateAssistantInput {
   memoryConfig?: AssistantItem['memoryConfig'];
 }
 
-export type UpdateAssistantInput = Partial<CreateAssistantInput>;
+export type UpdateAssistantInput = Partial<
+  Omit<CreateAssistantInput, 'modelOverride' | 'decisionProviderId' | 'decisionPolicy'>
+> & {
+  modelOverride?: string | null;
+  decisionProviderId?: string | null;
+  decisionPolicy?: AssistantDecisionPolicy | null;
+};
 
 export interface UpstreamAuthEntry {
   bearerToken?: string;
@@ -458,6 +464,7 @@ const THAI_ERROR_BY_CODE: Record<string, string> = {
   approval_not_found: 'ไม่พบรายการรออนุมัติที่ระบุ',
   approval_expired: 'คำขออนุมัติหมดอายุแล้ว กรุณาสั่งงานใหม่อีกครั้ง',
   approval_already_resolved: 'คำขออนุมัตินี้ถูกดำเนินการไปแล้ว',
+  approval_conflict: 'รายการอนุมัตินี้ถูกดำเนินการไปแล้วหรืออยู่ระหว่างทำงาน',
   approval_pending: 'มีคำสั่งที่รอการอนุมัติค้างอยู่ กรุณายืนยันหรือปฏิเสธก่อนส่งข้อความใหม่',
   invalid_provider: 'การตั้งค่าผู้ให้บริการ AI ไม่ถูกต้อง',
   invalid_provider_role: 'ประเภทของผู้ให้บริการ AI ไม่ตรงกับบทบาทที่เลือก',

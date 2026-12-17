@@ -168,9 +168,9 @@ const updateAssistantSchema = z
     name: z.string().trim().min(1).optional(),
     systemPrompt: z.string().optional(),
     chatProviderId: z.string().trim().min(1).optional(),
-    modelOverride: z.string().trim().min(1).optional(),
-    decisionProviderId: z.string().trim().min(1).optional(),
-    decisionPolicy: decisionPolicySchema.optional(),
+    modelOverride: z.string().trim().min(1).nullable().optional(),
+    decisionProviderId: z.string().trim().min(1).nullable().optional(),
+    decisionPolicy: decisionPolicySchema.nullable().optional(),
     allowedNamespaces: z.array(z.string().trim().min(1)).optional(),
     allowedTools: z.array(z.string().trim().min(1)).optional(),
     deniedTools: z.array(z.string().trim().min(1)).optional(),
@@ -815,7 +815,7 @@ export async function registerAdminRoutes(
     const nextChatProviderId = body.chatProviderId ?? existing.chatProviderId;
     const nextDecisionProviderId =
       body.decisionProviderId !== undefined
-        ? body.decisionProviderId
+        ? body.decisionProviderId ?? undefined
         : existing.decisionProviderId;
 
     if (

@@ -175,6 +175,14 @@ export interface AssistantDoc {
   updatedAt: Date;
 }
 
+export type AssistantUpdatePatch = Partial<
+  Omit<AssistantDoc, 'id' | 'createdAt' | 'modelOverride' | 'decisionProviderId' | 'decisionPolicy'>
+> & {
+  modelOverride?: string | null;
+  decisionProviderId?: string | null;
+  decisionPolicy?: AssistantDecisionPolicy | null;
+};
+
 export interface SessionDoc {
   id: string;
   appId: string;
@@ -343,7 +351,7 @@ export interface AimianStore {
   listAssistants(appId?: string): Promise<AssistantDoc[]>;
   updateAssistant(
     id: string,
-    patch: Partial<Omit<AssistantDoc, 'id' | 'createdAt'>>,
+    patch: AssistantUpdatePatch,
   ): Promise<AssistantDoc | null>;
   deleteAssistant(id: string): Promise<boolean>;
   countAssistantsUsingProvider(providerId: string): Promise<number>;

@@ -7,6 +7,7 @@ import type {
   ApprovalDoc,
   ApprovalStatus,
   AssistantDoc,
+  AssistantUpdatePatch,
   AuditLogDoc,
   ListMessagesOptions,
   McpApiSpecDoc,
@@ -42,16 +43,21 @@ async function updateById<T extends { id: string; updatedAt: Date }>(
   col: Collection<T>,
   id: string,
   patch: Partial<Omit<T, 'id' | 'createdAt'>>,
+  unsetFields?: readonly string[],
 ): Promise<T | null> {
   const cleanPatch = stripUndefined(patch as Record<string, unknown>);
+  const updateOp: Record<string, unknown> = {
+    $set: {
+      ...cleanPatch,
+      updatedAt: (cleanPatch.updatedAt as Date | undefined) ?? new Date(),
+    },
+  };
+  if (unsetFields && unsetFields.length > 0) {
+    updateOp.$unset = Object.fromEntries(unsetFields.map((field) => [field, '']));
+  }
   const updated = await col.findOneAndUpdate(
     { id } as Filter<T>,
-    {
-      $set: {
-        ...cleanPatch,
-        updatedAt: (cleanPatch.updatedAt as Date | undefined) ?? new Date(),
-      },
-    } as never,
+    updateOp as never,
     { returnDocument: 'after', projection: NO_MONGO_ID },
   );
   return updated as T | null;
@@ -330,9 +336,27 @@ export class MongoAimianStore implements AimianStore {
 
   async updateAssistant(
     id: string,
-    patch: Partial<Omit<AssistantDoc, 'id' | 'createdAt'>>,
+    patch: AssistantUpdatePatch,
   ): Promise<AssistantDoc | null> {
-    return updateById(this.assistants, id, patch);
+    const unsetFields: string[] = [];
+    const setPatch: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) continue;
+      if (
+        value === null &&
+        (key === 'modelOverride' || key === 'decisionProviderId' || key === 'decisionPolicy')
+      ) {
+        unsetFields.push(key);
+      } else {
+        setPatch[key] = value;
+      }
+    }
+    return updateById(
+      this.assistants,
+      id,
+      setPatch as Partial<Omit<AssistantDoc, 'id' | 'createdAt'>>,
+      unsetFields,
+    );
   }
 
   async deleteAssistant(id: string): Promise<boolean> {
