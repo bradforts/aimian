@@ -560,4 +560,105 @@ describe('MongoAimianStore', () => {
     expect([rej1, rej2].filter(Boolean)).toHaveLength(1);
     expect((rej1 ?? rej2)?.status).toBe('rejected');
   });
+
+  it('preserves insertion order in listMessages for same-millisecond createMessages and supports Spec 5.4 AuthConfig shapes', async () => {
+    const sameTs = new Date(1_700_000_000_000);
+    await store.createMessages([
+      {
+        id: 'm_user',
+        appId: 'app1',
+        sessionId: 'ses_same_ms',
+        role: 'user',
+        content: [{ type: 'text', text: 'Run two tools' }],
+        createdAt: sameTs,
+      },
+      {
+        id: 'm_asst_tc',
+        appId: 'app1',
+        sessionId: 'ses_same_ms',
+        role: 'assistant',
+        content: [],
+        toolCalls: [
+          { id: 'tc_1', name: 'taskflow.list', arguments: {} },
+          { id: 'tc_2', name: 'crm.get', arguments: {} },
+        ],
+        createdAt: sameTs,
+      },
+      {
+        id: 'm_tool_1',
+        appId: 'app1',
+        sessionId: 'ses_same_ms',
+        role: 'tool',
+        toolCallId: 'tc_1',
+        toolName: 'taskflow.list',
+        content: [{ type: 'text', text: '[]' }],
+        createdAt: sameTs,
+      },
+      {
+        id: 'm_tool_2',
+        appId: 'app1',
+        sessionId: 'ses_same_ms',
+        role: 'tool',
+        toolCallId: 'tc_2',
+        toolName: 'crm.get',
+        content: [{ type: 'text', text: '{}' }],
+        createdAt: sameTs,
+      },
+      {
+        id: 'm_asst_final',
+        appId: 'app1',
+        sessionId: 'ses_same_ms',
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Done' }],
+        createdAt: sameTs,
+      },
+    ]);
+
+    const allOrdered = await store.listMessages('ses_same_ms');
+    expect(allOrdered.map((m) => m.id)).toEqual([
+      'm_user',
+      'm_asst_tc',
+      'm_tool_1',
+      'm_tool_2',
+      'm_asst_final',
+    ]);
+
+    const lastThree = await store.listMessages('ses_same_ms', { limit: 3 });
+    expect(lastThree.map((m) => m.id)).toEqual(['m_tool_1', 'm_tool_2', 'm_asst_final']);
+
+    const now = new Date();
+    const svcSpec = await store.createApiSpec({
+      id: 'sp_auth_svc',
+      ownerAppId: 'app1',
+      namespace: 'svc_api',
+      format: 'openapi',
+      baseUrl: 'https://svc.example',
+      authConfig: { type: 'service_secret', headerName: 'X-API-Key', scheme: 'ApiKey' },
+      spec: {},
+      normalizedTools: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    const fwdHeadersServer = await store.createMcpServer({
+      id: 'srv_auth_hdr',
+      ownerAppId: 'app1',
+      namespace: 'hdr_mcp',
+      transport: 'streamable-http',
+      url: 'https://mcp.example/mcp',
+      authConfig: { type: 'forward_headers', allowedHeaders: ['X-User-Id', 'X-Tenant-Id'] },
+      cachedTools: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    expect((await store.getApiSpec(svcSpec.id))?.authConfig).toEqual({
+      type: 'service_secret',
+      headerName: 'X-API-Key',
+      scheme: 'ApiKey',
+    });
+    expect((await store.getMcpServer(fwdHeadersServer.id))?.authConfig).toEqual({
+      type: 'forward_headers',
+      allowedHeaders: ['X-User-Id', 'X-Tenant-Id'],
+    });
+  });
 });

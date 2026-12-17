@@ -7,17 +7,15 @@ export type ToolPolicy = 'auto' | 'confirm' | 'deny';
 
 export type AuthConfigType =
   | 'none'
-  | 'forward_user_token'
   | 'service_secret'
-  | 'bearer'
-  | 'api_key'
-  | 'custom_headers';
+  | 'forward_user_token'
+  | 'forward_headers';
 
 export interface AuthConfig {
   type: AuthConfigType;
   headerName?: string;
   scheme?: string;
-  queryParam?: string;
+  allowedHeaders?: string[];
 }
 
 export interface HttpParamBinding {

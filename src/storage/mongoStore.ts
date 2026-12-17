@@ -385,7 +385,7 @@ export class MongoAimianStore implements AimianStore {
     if (opts?.limit !== undefined && opts.limit > 0) {
       const latestDesc = await this.messages
         .find(filter, { projection: NO_MONGO_ID })
-        .sort({ createdAt: -1 })
+        .sort({ createdAt: -1, _id: -1 })
         .limit(opts.limit)
         .toArray();
       return latestDesc.reverse();
@@ -393,7 +393,7 @@ export class MongoAimianStore implements AimianStore {
 
     return this.messages
       .find(filter, { projection: NO_MONGO_ID })
-      .sort({ createdAt: 1 })
+      .sort({ createdAt: 1, _id: 1 })
       .toArray();
   }
 
