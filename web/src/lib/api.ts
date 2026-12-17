@@ -256,6 +256,7 @@ export interface DecisionResult {
   model: string;
   latencyMs: number;
   answers: Record<string, DecisionAnswer>;
+  degraded?: boolean;
 }
 
 export interface AssistantDecisionPolicy {
@@ -454,6 +455,12 @@ const THAI_ERROR_BY_CODE: Record<string, string> = {
   invalid_api_spec: 'รูปแบบ OpenAPI หรือ Manifest ไม่ถูกต้อง กรุณาตรวจสอบข้อมูลอีกครั้ง',
   missing_service_secret: 'กรุณาระบุ Service Secret สำหรับการยืนยันตัวตนกับปลายทาง',
   session_not_found: 'ไม่พบเซสชันการสนทนาที่ระบุ',
+  approval_not_found: 'ไม่พบรายการรออนุมัติที่ระบุ',
+  approval_expired: 'คำขออนุมัติหมดอายุแล้ว กรุณาสั่งงานใหม่อีกครั้ง',
+  approval_already_resolved: 'คำขออนุมัตินี้ถูกดำเนินการไปแล้ว',
+  approval_pending: 'มีคำสั่งที่รอการอนุมัติค้างอยู่ กรุณายืนยันหรือปฏิเสธก่อนส่งข้อความใหม่',
+  invalid_provider: 'การตั้งค่าผู้ให้บริการ AI ไม่ถูกต้อง',
+  invalid_provider_role: 'ประเภทของผู้ให้บริการ AI ไม่ตรงกับบทบาทที่เลือก',
   internal_error: 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง',
 };
 
