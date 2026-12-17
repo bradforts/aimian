@@ -15,6 +15,8 @@ import {
   type ConsoleUser,
 } from './lib/api';
 import { LoginPage } from './pages/LoginPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { ProvidersPage } from './pages/ProvidersPage';
 
 function resolveTabFromPath(pathname: string): ConsoleTabId {
   const normalized = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
@@ -217,7 +219,13 @@ function ConsoleShell() {
       loggingOut={loggingOut}
       onLogout={handleLogout}
     >
-      <TabPlaceholder tabId={activeTab} onNavigate={handleSelectTab} />
+      {activeTab === 'overview' ? (
+        <OverviewPage onNavigate={handleSelectTab} />
+      ) : activeTab === 'providers' ? (
+        <ProvidersPage />
+      ) : (
+        <TabPlaceholder tabId={activeTab} onNavigate={handleSelectTab} />
+      )}
     </Layout>
   );
 }
