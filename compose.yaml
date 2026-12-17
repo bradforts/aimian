@@ -1,0 +1,41 @@
+services:
+  mongodb:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - aimian_mongodb_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  aimian:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ports:
+      - "${PORT:-4000}:4000"
+    environment:
+      PORT: "4000"
+      MONGODB_URI: "mongodb://mongodb:27017"
+      MONGODB_DB: "${MONGODB_DB:-aimian}"
+      AIMIAN_ENCRYPTION_KEY: "${AIMIAN_ENCRYPTION_KEY:?AIMIAN_ENCRYPTION_KEY is required}"
+      AIMIAN_BOOTSTRAP_ADMIN_KEY: "${AIMIAN_BOOTSTRAP_ADMIN_KEY:?AIMIAN_BOOTSTRAP_ADMIN_KEY is required}"
+      AIMIAN_CORS_ORIGINS: "${AIMIAN_CORS_ORIGINS:-http://localhost:3000}"
+      AIMIAN_OUTBOUND_ALLOWLIST: "${AIMIAN_OUTBOUND_ALLOWLIST:-}"
+      AIMIAN_OUTBOUND_DOMAIN_ALLOWLIST: "${AIMIAN_OUTBOUND_DOMAIN_ALLOWLIST:-}"
+      AIMIAN_OUTBOUND_DOMAIN_DENYLIST: "${AIMIAN_OUTBOUND_DOMAIN_DENYLIST:-}"
+      AIMIAN_EXPOSE_MCP_SERVER: "${AIMIAN_EXPOSE_MCP_SERVER:-false}"
+      AIMIAN_ALLOW_STDIO_MCP: "${AIMIAN_ALLOW_STDIO_MCP:-false}"
+      AIMIAN_STDIO_MCP_CONFIG: "${AIMIAN_STDIO_MCP_CONFIG:-}"
+
+volumes:
+  aimian_mongodb_data:
