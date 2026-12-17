@@ -294,6 +294,17 @@ function assertHttpUrl(rawUrl: string, label: string): string {
   return rawUrl;
 }
 
+async function assertSsrfAllowed(url: string, ssrf: SsrfOptions): Promise<void> {
+  try {
+    await assertOutboundUrlAllowed(url, ssrf);
+  } catch (err) {
+    throw new BadRequestError(
+      err instanceof Error ? err.message : String(err),
+      'ssrf_blocked',
+    );
+  }
+}
+
 function validateProviderConfig(input: {
   role: ProviderRole;
   adapter: string;
@@ -411,7 +422,7 @@ function parseSpecTools(input: {
       };
     }
 
-    const baseUrl = input.baseUrl ?? input.baseUrlOverride;
+    const baseUrl = (input.baseUrlOverride && input.baseUrlOverride.trim()) || input.baseUrl;
     if (!baseUrl) {
       throw new BadRequestError(
         '"baseUrl" is required when format is "manifest"',
@@ -635,14 +646,7 @@ export async function registerAdminRoutes(
     }
 
     if (doc.baseUrl) {
-      try {
-        await assertOutboundUrlAllowed(doc.baseUrl, ssrf);
-      } catch (err) {
-        throw new BadRequestError(
-          err instanceof Error ? err.message : String(err),
-          'ssrf_blocked',
-        );
-      }
+      await assertSsrfAllowed(doc.baseUrl, ssrf);
     }
 
     const secrets = doc.encryptedApiKey
@@ -684,6 +688,18 @@ export async function registerAdminRoutes(
             `Fallback chat provider "${fallbackId}" not found or invalid`,
             'invalid_provider',
           );
+        }
+        if (fallbackDoc.ownerAppId !== null && fallbackDoc.ownerAppId !== doc.ownerAppId) {
+          throw new BadRequestError(
+            `Fallback chat provider "${fallbackId}" is not visible to provider "${doc.id}"`,
+            'invalid_provider',
+          );
+        }
+        if (fallbackDoc.baseUrl) {
+          await assertSsrfAllowed(fallbackDoc.baseUrl, ssrf);
+        }
+        if (fallbackDoc.encryptedApiKey) {
+          secrets.push(decryptSecret(fallbackDoc.encryptedApiKey, config.encryptionKey));
         }
         fallbackChat = registry.getChatProvider(fallbackDoc);
       }
@@ -962,6 +978,7 @@ export async function registerAdminRoutes(
   app.post('/v1/mcp/servers', async (req, reply) => {
     const body = createMcpServerSchema.parse(req.body);
     assertHttpUrl(body.url, 'MCP server url');
+    await assertSsrfAllowed(body.url, ssrf);
 
     const rawSecret = resolveSecretValue(body.serviceSecret, body.secret, body.authToken);
     if (body.authConfig.type === 'service_secret' && (!rawSecret || !rawSecret.trim())) {
@@ -993,7 +1010,11 @@ export async function registerAdminRoutes(
 
     try {
       doc.cachedTools = await mcpHub.listServerTools(doc);
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/ssrf|disallowed outbound|outbound host/i.test(msg)) {
+        throw new BadRequestError(msg, 'ssrf_blocked');
+      }
       // Leave cachedTools empty when server is not yet reachable; /refresh can populate later.
       doc.cachedTools = [];
     }

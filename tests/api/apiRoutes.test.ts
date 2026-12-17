@@ -60,6 +60,16 @@ async function startMockServers(): Promise<MockServers> {
   });
 
   const chatServer = http.createServer(async (req, res) => {
+    if (req.url?.startsWith('/echo-key-fail')) {
+      res.writeHead(500, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: { message: 'Upstream rejected sk-fallback-secret-leak' },
+        }),
+      );
+      return;
+    }
+
     const body = await readJsonBody(req);
     const messages = (body.messages ?? []) as Array<{ role: string; content?: string | null }>;
     const lastMsg = messages[messages.length - 1];
@@ -594,12 +604,13 @@ describe('Aimian HTTP API routes', () => {
     expect(manifestRes.json().hasSecret).toBe(true);
     const manifestId = manifestRes.json().id as string;
 
-    // PATCH api spec updates tools
+    // PATCH api spec updates tools & supports baseUrlOverride on manifest specs
     const patchManifest = await app.inject({
       method: 'PATCH',
       url: `/v1/mcp/apis/${manifestId}`,
       headers: { 'x-aimian-api-key': adminKey },
       payload: {
+        baseUrlOverride: 'https://override-billing.example',
         endpoints: [
           { name: 'getBalance', method: 'GET', path: '/balance', tags: ['billing'] },
           { name: 'charge', method: 'POST', path: '/charge', tags: ['billing', 'write'] },
@@ -608,6 +619,46 @@ describe('Aimian HTTP API routes', () => {
     });
     expect(patchManifest.statusCode).toBe(200);
     expect(patchManifest.json().tools).toHaveLength(2);
+    expect(patchManifest.json().baseUrl).toBe('https://override-billing.example');
+    expect(
+      patchManifest.json().tools.every(
+        (t: { httpBinding?: { urlTemplate: string } }) =>
+          t.httpBinding?.urlTemplate.startsWith('https://override-billing.example/'),
+      ),
+    ).toBe(true);
+
+    // Reject SSRF-blocked MCP server URLs during registration
+    const ssrfServerRes = await app.inject({
+      method: 'POST',
+      url: '/v1/mcp/servers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        namespace: 'ssrf-evil',
+        transport: 'streamable-http',
+        url: 'http://169.254.169.254/mcp',
+      },
+    });
+    expect(ssrfServerRes.statusCode).toBe(400);
+    expect(ssrfServerRes.json().error).toBe('ssrf_blocked');
+
+    // Allowlisted-but-unreachable MCP server still registers with empty cachedTools
+    const offlineServerRes = await app.inject({
+      method: 'POST',
+      url: '/v1/mcp/servers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        namespace: 'offline-ok',
+        transport: 'streamable-http',
+        url: `${mocks.mcpOrigin}/not-yet-up`,
+      },
+    });
+    expect(offlineServerRes.statusCode).toBe(201);
+    expect(offlineServerRes.json().cachedTools).toEqual([]);
+    await app.inject({
+      method: 'DELETE',
+      url: `/v1/mcp/servers/${offlineServerRes.json().id as string}`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
 
     // Connect external streamable-http MCP server
     const mcpSrvRes = await app.inject({
@@ -678,6 +729,138 @@ describe('Aimian HTTP API routes', () => {
     expect((await app.inject({ method: 'DELETE', url: `/v1/mcp/apis/${manifestId}`, headers: { 'x-aimian-api-key': adminKey } })).statusCode).toBe(200);
     expect((await app.inject({ method: 'DELETE', url: `/v1/mcp/servers/${mcpSrvId}`, headers: { 'x-aimian-api-key': adminKey } })).statusCode).toBe(200);
     expect(apiId).toBeTruthy();
+  });
+
+  it('enforces SSRF, ownerAppId visibility, and secret redaction on fallback chat provider in POST /v1/providers/:id/test', async () => {
+    const ssrfFallbackRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'SSRF Fallback Chat',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: 'http://169.254.169.254/v1',
+        defaultModel: 'gpt-4o-mini',
+        apiKey: 'sk-fallback-secret-ssrf',
+      },
+    });
+    expect(ssrfFallbackRes.statusCode).toBe(201);
+    const ssrfFallbackId = ssrfFallbackRes.json().id as string;
+
+    const decWithSsrfFallbackRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Fallback Decision SSRF',
+        role: 'decision',
+        adapter: 'llm-decision-fallback',
+        defaultModel: 'gpt-4o-mini',
+        options: { fallbackChatProviderId: ssrfFallbackId },
+      },
+    });
+    expect(decWithSsrfFallbackRes.statusCode).toBe(201);
+    const decWithSsrfFallbackId = decWithSsrfFallbackRes.json().id as string;
+
+    const testSsrfRes = await app.inject({
+      method: 'POST',
+      url: `/v1/providers/${decWithSsrfFallbackId}/test`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    expect(testSsrfRes.statusCode).toBe(400);
+    expect(testSsrfRes.json().error).toBe('ssrf_blocked');
+
+    // Shared decision provider (ownerAppId: null) cannot reference a tenant-owned fallback chat provider
+    const tenantFallbackRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Tenant Only Chat',
+        ownerAppId: 'tenant-x',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: `${mocks.chatOrigin}/v1`,
+        defaultModel: 'mock-chat-model',
+        apiKey: 'sk-tenant-secret',
+      },
+    });
+    expect(tenantFallbackRes.statusCode).toBe(201);
+    const tenantFallbackId = tenantFallbackRes.json().id as string;
+
+    const sharedDecRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Shared Decision Bad Fallback',
+        ownerAppId: null,
+        role: 'decision',
+        adapter: 'llm-decision-fallback',
+        defaultModel: 'mock-chat-model',
+        options: { fallbackChatProviderId: tenantFallbackId },
+      },
+    });
+    expect(sharedDecRes.statusCode).toBe(201);
+    const sharedDecId = sharedDecRes.json().id as string;
+
+    const visibilityRejectRes = await app.inject({
+      method: 'POST',
+      url: `/v1/providers/${sharedDecId}/test`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    expect(visibilityRejectRes.statusCode).toBe(400);
+    expect(visibilityRejectRes.json().error).toBe('invalid_provider');
+
+    // Redact fallbackDoc API key when upstream fallback fails in /v1/providers/:id/test
+    const failingFallbackRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Failing Fallback Chat',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: `${mocks.chatOrigin}/echo-key-fail/v1`,
+        defaultModel: 'mock-chat-model',
+        apiKey: 'sk-fallback-secret-leak',
+      },
+    });
+    expect(failingFallbackRes.statusCode).toBe(201);
+    const failingFallbackId = failingFallbackRes.json().id as string;
+
+    const decFailRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Fallback Decision Redact Test',
+        role: 'decision',
+        adapter: 'llm-decision-fallback',
+        defaultModel: 'mock-chat-model',
+        options: { fallbackChatProviderId: failingFallbackId },
+      },
+    });
+    expect(decFailRes.statusCode).toBe(201);
+    const decFailId = decFailRes.json().id as string;
+
+    const redactTestRes = await app.inject({
+      method: 'POST',
+      url: `/v1/providers/${decFailId}/test`,
+      headers: { 'x-aimian-api-key': adminKey },
+    });
+    expect(redactTestRes.statusCode).toBe(200);
+    expect(redactTestRes.json().ok).toBe(false);
+    expect(redactTestRes.json().error).not.toContain('sk-fallback-secret-leak');
+
+    // Cleanup
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${decWithSsrfFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${ssrfFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${sharedDecId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${tenantFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${decFailId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${failingFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
   });
 
   it('runs runtime sessions, SSE streaming, approvals (confirm/reject), stateless /run, /decisions, tenant isolation, and per-appId rate limiting', async () => {
