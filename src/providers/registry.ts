@@ -25,6 +25,12 @@ export interface DecisionAdapterConfig {
 
 export type DecisionAdapterFactory = (cfg: DecisionAdapterConfig) => DecisionProvider;
 
+interface CachedChatEntry {
+  updatedAtMs: number;
+  adapter: string;
+  provider: ChatProvider;
+}
+
 interface CachedDecisionEntry {
   updatedAtMs: number;
   adapter: string;
@@ -34,11 +40,12 @@ interface CachedDecisionEntry {
 
 /**
  * Resolves `ProviderDoc` records into ChatProvider and DecisionProvider instances
- * while caching DecisionProvider instances by `(doc.id, doc.updatedAt)` to preserve circuit-breaker state.
+ * while caching instances by `(doc.id, doc.updatedAt)` to preserve circuit-breaker state.
  */
 export class ProviderRegistry {
   private readonly chatAdapters = new Map<string, ChatAdapterFactory>();
   private readonly decisionAdapters = new Map<string, DecisionAdapterFactory>();
+  private readonly chatCache = new Map<string, CachedChatEntry>();
   private readonly decisionCache = new Map<string, CachedDecisionEntry>();
 
   constructor(private readonly encryptionKey: string) {
@@ -70,6 +77,16 @@ export class ProviderRegistry {
 
   registerChatAdapter(name: string, factory: ChatAdapterFactory): void {
     this.chatAdapters.set(name, factory);
+    for (const [docId, entry] of this.chatCache.entries()) {
+      if (entry.adapter === name) {
+        this.chatCache.delete(docId);
+      }
+    }
+    for (const [docId, entry] of this.decisionCache.entries()) {
+      if (entry.adapter === 'llm-decision-fallback') {
+        this.decisionCache.delete(docId);
+      }
+    }
   }
 
   registerDecisionAdapter(name: string, factory: DecisionAdapterFactory): void {
@@ -82,12 +99,18 @@ export class ProviderRegistry {
   }
 
   getChatProvider(doc: ProviderDoc): ChatProvider {
+    const updatedAtMs = doc.updatedAt.getTime();
+    const cached = this.chatCache.get(doc.id);
+    if (cached && cached.updatedAtMs === updatedAtMs && cached.adapter === doc.adapter) {
+      return cached.provider;
+    }
+
     const factory = this.chatAdapters.get(doc.adapter);
     if (!factory) {
       throw new Error(`Unknown chat adapter: ${doc.adapter}`);
     }
     const apiKey = this.decryptProviderKey(doc.encryptedApiKey);
-    return factory({
+    const provider = factory({
       id: doc.id,
       label: doc.name,
       baseUrl: doc.baseUrl,
@@ -95,16 +118,26 @@ export class ProviderRegistry {
       apiKey,
       options: doc.options,
     });
+
+    this.chatCache.set(doc.id, {
+      updatedAtMs,
+      adapter: doc.adapter,
+      provider,
+    });
+
+    return provider;
   }
 
   getDecisionProvider(doc: ProviderDoc, fallbackChat?: ChatProvider): DecisionProvider {
     const updatedAtMs = doc.updatedAt.getTime();
+    const usesFallbackChat = doc.adapter !== 'gemini-decision-2';
+    const cacheFallbackChat = usesFallbackChat ? fallbackChat : undefined;
     const cached = this.decisionCache.get(doc.id);
     if (
       cached &&
       cached.updatedAtMs === updatedAtMs &&
       cached.adapter === doc.adapter &&
-      cached.fallbackChat === fallbackChat
+      (!usesFallbackChat || cached.fallbackChat === cacheFallbackChat)
     ) {
       return cached.provider;
     }
@@ -128,7 +161,7 @@ export class ProviderRegistry {
     this.decisionCache.set(doc.id, {
       updatedAtMs,
       adapter: doc.adapter,
-      fallbackChat,
+      fallbackChat: cacheFallbackChat,
       provider,
     });
 

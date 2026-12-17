@@ -344,4 +344,69 @@ describe('DecisionProviders & ProviderRegistry', () => {
       reg.getDecisionProvider(makeProviderDoc({ role: 'decision', adapter: 'non-existent' })),
     ).toThrow(/unknown decision adapter/i);
   });
+
+  it('ProviderRegistry preserves gemini-decision-2 cache & circuit breaker when fallbackChat is resolved per request via getChatProvider', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response('upstream down', { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    try {
+      const reg = new ProviderRegistry(ENC_KEY);
+      const t1 = new Date('2026-01-01T00:00:00.000Z');
+      const t2 = new Date('2026-01-01T00:01:00.000Z');
+
+      const chatDoc = makeProviderDoc({
+        id: 'chat-for-fb',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: 'https://api.openai.com/v1',
+        defaultModel: 'gpt-4.1-mini',
+        encryptedApiKey: encryptSecret('sk-chat', ENC_KEY),
+        updatedAt: t1,
+      });
+
+      const geminiDecisionDoc = makeProviderDoc({
+        id: 'dec-gem-with-fb',
+        role: 'decision',
+        adapter: 'gemini-decision-2',
+        updatedAt: t1,
+      });
+
+      const chatA = reg.getChatProvider(chatDoc);
+      const chatB = reg.getChatProvider({ ...chatDoc });
+      expect(chatA).toBe(chatB);
+
+      const dec1 = reg.getDecisionProvider(geminiDecisionDoc, reg.getChatProvider(chatDoc));
+      const dec2 = reg.getDecisionProvider(
+        { ...geminiDecisionDoc },
+        reg.getChatProvider({ ...chatDoc }),
+      );
+      expect(dec1).toBe(dec2);
+
+      // Even if a distinct ChatProvider instance is passed for an updated chatDoc or inline object,
+      // gemini-decision-2 does not depend on fallbackChat so its cache & circuit breaker persist.
+      const chatUpdated = reg.getChatProvider({ ...chatDoc, updatedAt: t2 });
+      expect(chatUpdated).not.toBe(chatA);
+      const dec3 = reg.getDecisionProvider(geminiDecisionDoc, chatUpdated);
+      expect(dec3).toBe(dec1);
+
+      await expect(
+        dec1.decide({ input: 'hi', questions: { idle: { type: 'noul', instructions: 'q' } } }),
+      ).rejects.toThrow(/503/);
+
+      const decAfterFailure = reg.getDecisionProvider(
+        geminiDecisionDoc,
+        reg.getChatProvider(chatDoc),
+      );
+      expect(decAfterFailure).toBe(dec1);
+      await expect(
+        decAfterFailure.decide({
+          input: 'hi',
+          questions: { idle: { type: 'noul', instructions: 'q' } },
+        }),
+      ).rejects.toThrow(/circuit/i);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
