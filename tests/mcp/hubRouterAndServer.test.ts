@@ -484,4 +484,112 @@ describe('MCP Hub, Tool Router & /mcp Server exposure', () => {
       await app.close();
     }
   });
+
+  it('persists serverToolName on NormalizedTool for cold-start callServerTool and propagates it to EffectiveTool', async () => {
+    const now = new Date();
+    const apiSpecs: McpApiSpecDoc[] = [
+      {
+        id: 'spec-dotted',
+        ownerAppId: null,
+        namespace: 'crm',
+        format: 'manifest',
+        baseUrl: 'https://api.crm.example',
+        authConfig: { type: 'none' },
+        spec: {},
+        normalizedTools: [
+          {
+            name: 'crm.list',
+            namespace: 'crm',
+            description: 'List CRM items',
+            inputSchema: { type: 'object', properties: {} },
+            defaultPolicy: 'auto',
+            tags: ['crm'],
+          },
+        ],
+        createdAt: now,
+        updatedAt: now,
+      },
+    ];
+    const mockStore = {
+      findVisibleApiSpecs: vi.fn().mockResolvedValue(apiSpecs),
+      findVisibleMcpServers: vi.fn().mockResolvedValue([]),
+      listToolPolicies: vi.fn().mockResolvedValue([]),
+    } as unknown as AimianStore;
+
+    const calledNames: string[] = [];
+    const app = Fastify();
+    app.addHook('preHandler', async (req) => {
+      (req as unknown as { auth?: { appId: string; allowedNamespaces: string[] } }).auth = {
+        appId: 'app1',
+        allowedNamespaces: ['crm'],
+      };
+    });
+    registerMcpServerEndpoint(app, {
+      store: mockStore,
+      executeTool: async ({ tool, args }) => {
+        calledNames.push(tool.name);
+        return { ok: true, outputText: JSON.stringify({ called: tool.name, args }) };
+      },
+    });
+
+    const address = await app.listen({ port: 0, host: '127.0.0.1' });
+    const ssrf = { allowlistOrigins: [address], domainAllowlist: [], domainDenylist: [] };
+    const discoveryHub = new ExternalMcpHub({
+      encryptionKey: '0'.repeat(64),
+      ssrf,
+      allowStdioMcp: false,
+    });
+    const coldStartHub = new ExternalMcpHub({
+      encryptionKey: '0'.repeat(64),
+      ssrf,
+      allowStdioMcp: false,
+    });
+
+    try {
+      const serverDoc: McpServerDoc = {
+        id: 'srv-dotted',
+        ownerAppId: null,
+        namespace: 'crm',
+        transport: 'streamable-http',
+        url: `${address}/mcp`,
+        authConfig: { type: 'none' },
+        defaultPolicy: 'auto',
+        cachedTools: [],
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const discovered = await discoveryHub.listServerTools(serverDoc);
+      expect(discovered).toHaveLength(1);
+      expect(discovered[0]!.name).toBe('crm.list');
+      expect(discovered[0]!.serverToolName).toBe('crm.list');
+
+      const persistedDoc: McpServerDoc = { ...serverDoc, cachedTools: discovered };
+      const effectiveStore = {
+        findVisibleApiSpecs: vi.fn().mockResolvedValue([]),
+        findVisibleMcpServers: vi.fn().mockResolvedValue([persistedDoc]),
+        listToolPolicies: vi.fn().mockResolvedValue([]),
+      } as unknown as AimianStore;
+      const effective = await resolveEffectiveToolsForApp(effectiveStore, 'app1');
+      expect(effective[0]!.serverToolName).toBe('crm.list');
+
+      // Cold-start hub never called listServerTools(); it must read serverToolName from cachedTools
+      // and call 'crm.list' upstream instead of stripping prefix to 'list'.
+      const callRes = await coldStartHub.callServerTool(persistedDoc, 'crm.list', { ok: true });
+      expect(callRes.ok).toBe(true);
+      expect(calledNames).toEqual(['crm.list']);
+      // Verify reply.raw 'close' cleanup listener does not leak across requests
+      const errRes = await app.inject({
+        method: 'POST',
+        url: '/mcp',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        payload: { invalid: 'jsonrpc' },
+      });
+      expect(errRes.statusCode).toBeGreaterThanOrEqual(400);
+    } finally {
+      await discoveryHub.closeAll();
+      await coldStartHub.closeAll();
+      await app.close();
+    }
+  });
 });

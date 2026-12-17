@@ -4,10 +4,11 @@ import { ZodError } from 'zod';
 import type { AimianConfig } from '../config.js';
 import { ExternalMcpHub } from '../mcp/clients.js';
 import { registerMcpServerEndpoint } from '../mcp/serverEndpoint.js';
+import { createSsrfSafeFetch } from '../providers/chat/utils.js';
 import { ProviderRegistry } from '../providers/registry.js';
 import { AgentOrchestrator } from '../runtime/orchestrator.js';
 import { AimianError, collectUpstreamSecrets } from '../runtime/toolLoop.js';
-import { PINO_REDACT_PATHS, redactSecrets } from '../security/redact.js';
+import { PINO_REDACT_PATHS, redactSecrets, redactUnknown } from '../security/redact.js';
 import type { SsrfOptions } from '../security/ssrf.js';
 import type { AimianStore } from '../storage/types.js';
 import { registerAuthAndRateLimit } from './authPlugin.js';
@@ -89,7 +90,10 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     domainDenylist: config.outboundDomainDenylist,
   };
 
-  const registry = deps.registry ?? new ProviderRegistry(config.encryptionKey);
+  const ssrfSafeFetch = createSsrfSafeFetch(ssrf, deps.fetchFn);
+  const registry =
+    deps.registry ??
+    new ProviderRegistry(config.encryptionKey, { fetchFn: ssrfSafeFetch });
   const mcpHub =
     deps.mcpHub ??
     new ExternalMcpHub({
@@ -136,10 +140,13 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     }
 
     if (err instanceof AimianError) {
+      const safeDetails = err.details
+        ? (redactUnknown(err.details, secrets) as Record<string, unknown>)
+        : undefined;
       return reply.code(err.statusCode).send({
         error: err.code,
         message: safeMsg(err.message),
-        ...(err.details ?? {}),
+        ...(safeDetails ?? {}),
       });
     }
 
@@ -162,7 +169,33 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       });
     }
 
-    req.log.error({ err }, 'Unhandled request error');
+    let loggedErr: unknown = err;
+    if (secrets.length > 0) {
+      if (err instanceof Error) {
+        const safeErr = new Error(safeMsg(err.message));
+        safeErr.name = err.name;
+        if (err.stack) {
+          safeErr.stack = safeMsg(err.stack);
+        }
+        const errRecord = err as unknown as Record<string, unknown>;
+        for (const [k, v] of Object.entries(errRecord)) {
+          if (k !== 'message' && k !== 'stack' && k !== 'name' && k !== 'details') {
+            (safeErr as unknown as Record<string, unknown>)[k] = redactUnknown(v, secrets);
+          }
+        }
+        if ('details' in errRecord && errRecord.details !== undefined) {
+          (safeErr as unknown as Record<string, unknown>).details = redactUnknown(
+            errRecord.details,
+            secrets,
+          );
+        }
+        loggedErr = safeErr;
+      } else {
+        loggedErr = redactUnknown(err, secrets);
+      }
+    }
+
+    req.log.error({ err: loggedErr }, 'Unhandled request error');
     return reply.code(500).send({
       error: 'internal_error',
       message: 'Internal server error',

@@ -409,4 +409,66 @@ describe('DecisionProviders & ProviderRegistry', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('ProviderRegistry forwards custom fetchFn to chat and gemini-decision-2 adapters, and gemini-decision-2 aborts slow body reads', async () => {
+    const ssrfBlockingFetch: typeof fetch = vi.fn().mockImplementation(async (url) => {
+      if (String(url).includes('169.254.169.254')) {
+        throw new Error('SSRF blocked: metadata IP');
+      }
+      const stalledStream = new ReadableStream<Uint8Array>({
+        start() {},
+      });
+      return new Response(stalledStream, { status: 200 });
+    });
+
+    const reg = new ProviderRegistry(ENC_KEY, { fetchFn: ssrfBlockingFetch });
+    const chatProv = reg.getChatProvider(
+      makeProviderDoc({
+        id: 'chat-ssrf',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: 'http://169.254.169.254/v1',
+        defaultModel: 'gpt-4o-mini',
+      }),
+    );
+    await expect(
+      chatProv.complete({
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+        maxTokens: 16,
+        timeoutMs: 1000,
+      }),
+    ).rejects.toThrow(/SSRF blocked/i);
+
+    const decSsrf = reg.getDecisionProvider(
+      makeProviderDoc({
+        id: 'dec-ssrf',
+        role: 'decision',
+        adapter: 'gemini-decision-2',
+        baseUrl: 'http://169.254.169.254/v1beta',
+      }),
+    );
+    await expect(
+      decSsrf.decide({ input: 'hi', questions: { q: { type: 'noul', instructions: 'test' } } }),
+    ).rejects.toThrow(/SSRF blocked/i);
+
+    // Timeout remains armed during gemini-decision-2 response.json() read
+    const slowBodyFetch: typeof fetch = async (_url, init) => {
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => {
+            controller.error(init.signal?.reason ?? new Error('aborted'));
+          });
+        },
+      });
+      return new Response(stalled, { status: 200 });
+    };
+    const decSlow = createGeminiDecision2Provider({
+      apiKey: 'secret-gem',
+      timeoutMs: 25,
+      fetchFn: slowBodyFetch,
+    });
+    await expect(
+      decSlow.decide({ input: 'hi', questions: { q: { type: 'noul', instructions: 'test' } } }),
+    ).rejects.toThrow(/timed out/i);
+  });
 });

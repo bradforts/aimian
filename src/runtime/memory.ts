@@ -221,8 +221,6 @@ export async function maybeCompactSession(
       }
 
       const upToCreatedAt = toCompact[toCompact.length - 1]!.createdAt;
-      await store.markMessagesCompacted(session.id, upToCreatedAt);
-
       const prevCount =
         typeof freshSession.metadata?.summarizedMessageCount === 'number'
           ? freshSession.metadata.summarizedMessageCount
@@ -237,6 +235,8 @@ export async function maybeCompactSession(
           summarizedMessageCount: prevCount + toCompact.length,
         },
       });
+
+      await store.markMessagesCompacted(session.id, upToCreatedAt);
 
       return {
         compacted: true,

@@ -93,6 +93,7 @@ function toEffectiveTool(
     sourceId,
     ownerAppId,
     ...(normalized.httpBinding ? { httpBinding: normalized.httpBinding } : {}),
+    ...(normalized.serverToolName ? { serverToolName: normalized.serverToolName } : {}),
   };
 }
 

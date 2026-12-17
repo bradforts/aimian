@@ -1113,4 +1113,123 @@ describe('Session Memory, ToolLoop & ApprovalService', () => {
     expect(caught!.stack ?? '').not.toContain(leakedHeader);
     expect((await store.getApproval(paused.approval!.id))?.status).toBe('failed');
   });
+
+  it('prevents Ajv $id schema collision across repeated confirmApproval calls and persists session summary before marking messages compacted', async () => {
+    const schemaWithId = {
+      $id: 'https://aimian.example/schemas/task_create.json',
+      type: 'object',
+      required: ['title'],
+      properties: { title: { type: 'string' } },
+    };
+    const tools: EffectiveTool[] = [
+      {
+        name: 'taskflow.create',
+        namespace: 'taskflow',
+        description: 'create',
+        inputSchema: schemaWithId,
+        policy: 'confirm',
+        tags: [],
+        sourceType: 'api',
+        sourceId: 's1',
+        ownerAppId: null,
+      },
+    ];
+
+    const approvalService = new ApprovalService(store);
+    for (let i = 1; i <= 2; i += 1) {
+      const complete = vi
+        .fn()
+        .mockResolvedValueOnce({
+          content: '',
+          toolCalls: [{ id: `tc_id_${i}`, name: 'taskflow.create', arguments: { title: `Init ${i}` } }],
+        })
+        .mockResolvedValueOnce({ content: `Done ${i}` });
+      const executeTool = vi.fn().mockResolvedValueOnce({ ok: true, outputText: `{"ok":${i}}` });
+
+      const paused = await runAgentTurn({
+        store,
+        appId: 'app1',
+        sessionId: `ses_ajv_${i}`,
+        externalUserId: 'u1',
+        chatProvider: makeChatProvider(complete),
+        tools,
+        executeTool,
+        messages: [{ role: 'user', content: [{ type: 'text', text: `create ${i}` }] }],
+      });
+
+      const resumed = await approvalService.confirmApproval({
+        approvalId: paused.approval!.id,
+        appId: 'app1',
+        externalUserId: 'u1',
+        editedArguments: { title: `Edited ${i}` },
+        resolveContext: async () => ({
+          chatProvider: makeChatProvider(complete),
+          tools,
+          executeTool,
+        }),
+      });
+      expect(resumed.status).toBe('completed');
+    }
+
+    // maybeCompactSession must updateSession BEFORE markMessagesCompacted
+    const baseTime = 1_700_000_000_000;
+    const sesOrder = await store.createSession({
+      id: 'ses_compact_order',
+      appId: 'app1',
+      assistantId: 'ast1',
+      externalUserId: 'u1',
+      createdAt: new Date(baseTime),
+      updatedAt: new Date(baseTime),
+    });
+    await store.createMessages([
+      {
+        id: 'co_1',
+        appId: 'app1',
+        sessionId: sesOrder.id,
+        role: 'user',
+        content: [{ type: 'text', text: 'msg 1' }],
+        createdAt: new Date(baseTime + 1_000),
+      },
+      {
+        id: 'co_2',
+        appId: 'app1',
+        sessionId: sesOrder.id,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'msg 2' }],
+        createdAt: new Date(baseTime + 2_000),
+      },
+      {
+        id: 'co_3',
+        appId: 'app1',
+        sessionId: sesOrder.id,
+        role: 'user',
+        content: [{ type: 'text', text: 'msg 3' }],
+        createdAt: new Date(baseTime + 3_000),
+      },
+    ]);
+
+    const callOrder: string[] = [];
+    const spyStore = {
+      countMessages: store.countMessages.bind(store),
+      listMessages: store.listMessages.bind(store),
+      getSession: store.getSession.bind(store),
+      updateSession: vi.fn(async (...args: Parameters<typeof store.updateSession>) => {
+        callOrder.push('updateSession');
+        return store.updateSession(...args);
+      }),
+      markMessagesCompacted: vi.fn(async (...args: Parameters<typeof store.markMessagesCompacted>) => {
+        callOrder.push('markMessagesCompacted');
+        return store.markMessagesCompacted(...args);
+      }),
+    } as unknown as typeof store;
+
+    const compactRes = await maybeCompactSession(
+      spyStore,
+      sesOrder,
+      makeChatProvider(vi.fn().mockResolvedValue({ content: 'Updated summary' })),
+      { threshold: 2, keepRecentMessages: 1 },
+    );
+    expect(compactRes.compacted).toBe(true);
+    expect(callOrder).toEqual(['updateSession', 'markMessagesCompacted']);
+  });
 });

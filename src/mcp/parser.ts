@@ -142,6 +142,38 @@ function resolveLocalPointer(root: Record<string, unknown>, ref: string): unknow
   return current;
 }
 
+function resolveTopLevelRef(
+  value: unknown,
+  root: Record<string, unknown>,
+  seen: ReadonlySet<string> = new Set(),
+): Record<string, unknown> | null {
+  if (!isPlainObject(value)) {
+    return null;
+  }
+  if (typeof value.$ref !== 'string') {
+    return value;
+  }
+  const ref = value.$ref;
+  if (seen.has(ref)) {
+    return null;
+  }
+  const target = resolveLocalPointer(root, ref);
+  const nextSeen = new Set(seen);
+  nextSeen.add(ref);
+  const resolvedTarget = resolveTopLevelRef(target, root, nextSeen);
+  if (!resolvedTarget) {
+    return null;
+  }
+
+  const siblings: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (k !== '$ref') {
+      siblings[k] = v;
+    }
+  }
+  return { ...resolvedTarget, ...siblings };
+}
+
 function resolveRefsDeep(
   value: unknown,
   root: Record<string, unknown>,
@@ -292,8 +324,8 @@ export function parseOpenApiSpec(input: {
   const tools: NormalizedTool[] = [];
 
   for (const [rawPath, rawPathItem] of Object.entries(pathsObj)) {
-    const pathItem = resolveRefsDeep(rawPathItem, rawDoc);
-    if (!isPlainObject(pathItem)) continue;
+    const pathItem = resolveTopLevelRef(rawPathItem, rawDoc);
+    if (!pathItem) continue;
 
     const pathParamsRaw = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
 
@@ -301,8 +333,8 @@ export function parseOpenApiSpec(input: {
       const lowerMethod = methodKey.toLowerCase();
       if (!SUPPORTED_OPENAPI_METHODS.has(lowerMethod)) continue;
 
-      const operation = resolveRefsDeep(rawOperation, rawDoc);
-      if (!isPlainObject(operation)) continue;
+      const operation = resolveTopLevelRef(rawOperation, rawDoc);
+      if (!operation) continue;
 
       const method = lowerMethod.toUpperCase();
       const opParamsRaw = Array.isArray(operation.parameters) ? operation.parameters : [];
@@ -310,8 +342,8 @@ export function parseOpenApiSpec(input: {
       // Merge path-level and operation-level parameters; operation overrides same (in, name)
       const mergedParamsMap = new Map<string, Record<string, unknown>>();
       for (const candidate of [...pathParamsRaw, ...opParamsRaw]) {
-        const resolved = resolveRefsDeep(candidate, rawDoc);
-        if (!isPlainObject(resolved)) continue;
+        const resolved = resolveTopLevelRef(candidate, rawDoc);
+        if (!resolved) continue;
         if (typeof resolved.name !== 'string' || typeof resolved.in !== 'string') continue;
         if (
           resolved.in !== 'path' &&
@@ -326,8 +358,10 @@ export function parseOpenApiSpec(input: {
       const bindings: HttpParamBinding[] = [];
       for (const param of mergedParamsMap.values()) {
         const paramIn = param.in as 'path' | 'query' | 'header';
-        const baseSchema: Record<string, unknown> = isPlainObject(param.schema)
-          ? { ...param.schema }
+        const resolvedSchema =
+          param.schema !== undefined ? resolveRefsDeep(param.schema, rawDoc) : undefined;
+        const baseSchema: Record<string, unknown> = isPlainObject(resolvedSchema)
+          ? { ...resolvedSchema }
           : { type: 'string' };
         if (typeof param.description === 'string' && !baseSchema.description) {
           baseSchema.description = param.description;
@@ -342,17 +376,20 @@ export function parseOpenApiSpec(input: {
 
       let hasBody = false;
       if (isPlainObject(operation.requestBody)) {
-        const resolvedBody = resolveRefsDeep(operation.requestBody, rawDoc);
-        if (isPlainObject(resolvedBody)) {
+        const resolvedBody = resolveTopLevelRef(operation.requestBody, rawDoc);
+        if (resolvedBody) {
           const bodySpec = pickRequestBodySchema(resolvedBody);
           if (bodySpec) {
-            hasBody = true;
-            bindings.push({
-              name: 'body',
-              in: 'body',
-              required: bodySpec.required,
-              schema: bodySpec.schema,
-            });
+            const resolvedBodySchema = resolveRefsDeep(bodySpec.schema, rawDoc);
+            if (isPlainObject(resolvedBodySchema)) {
+              hasBody = true;
+              bindings.push({
+                name: 'body',
+                in: 'body',
+                required: bodySpec.required,
+                schema: resolvedBodySchema,
+              });
+            }
           }
         }
       }
@@ -396,6 +433,17 @@ export function parseOpenApiSpec(input: {
   return { baseUrl, tools };
 }
 
+function sanitizeParamSubschema(rawSchema: unknown): Record<string, unknown> {
+  if (!isPlainObject(rawSchema)) {
+    return { type: 'string' };
+  }
+  if (typeof rawSchema.required === 'boolean') {
+    const { required: _omit, ...rest } = rawSchema;
+    return rest;
+  }
+  return { ...rawSchema };
+}
+
 function extractManifestParamMap(
   raw: Record<string, unknown> | undefined,
   paramIn: 'query' | 'header',
@@ -412,17 +460,17 @@ function extractManifestParamMap(
       name,
       in: paramIn,
       required: requiredSet.has(name),
-      schema: isPlainObject(schema) ? schema : { type: 'string' },
+      schema: sanitizeParamSubschema(schema),
     }));
   }
 
   return Object.entries(raw).map(([name, schema]) => {
-    const schemaObj = isPlainObject(schema) ? schema : { type: 'string' };
+    const isRequired = isPlainObject(schema) && schema.required === true;
     return {
       name,
       in: paramIn,
-      required: schemaObj.required === true,
-      schema: schemaObj,
+      required: isRequired,
+      schema: sanitizeParamSubschema(schema),
     };
   });
 }
@@ -455,7 +503,7 @@ export function parseJsonManifest(input: {
           name,
           in: 'path',
           required: true,
-          schema: isPlainObject(schema) ? schema : { type: 'string' },
+          schema: sanitizeParamSubschema(schema),
         });
       }
     }

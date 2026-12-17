@@ -40,6 +40,7 @@ export interface NormalizedTool {
   defaultPolicy: ToolPolicy;
   tags: string[];
   httpBinding?: HttpBinding;
+  serverToolName?: string;
 }
 
 export type ApiKeyScope = 'admin' | 'runtime';
@@ -140,12 +141,13 @@ export interface AssistantDecisionPolicy {
   routing?: {
     questions: Record<string, unknown>;
     tagMap?: Record<string, Record<string, string[]>>;
+    injectHintPrompt?: boolean;
   };
   skipRule?: {
     questionKey: string;
     threshold?: number;
     expectedChoice?: string;
-    skipResponseText: string;
+    skipResponseText?: string;
     persistSkipped?: boolean;
   };
   writeGuardrail?: {
@@ -238,6 +240,7 @@ export interface ApprovalDoc {
   id: string;
   appId: string;
   sessionId: string | null;
+  assistantId?: string;
   externalUserId: string;
   status: ApprovalStatus;
   toolName: string;

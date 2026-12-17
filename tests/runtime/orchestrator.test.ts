@@ -1148,4 +1148,179 @@ describe('AgentOrchestrator with MongoAimianStore (Approvals Persistence & runDe
     expect(searchMsg).toBeDefined();
     expect(searchMsg!.content[0]!.text).toContain('crm.read_27');
   });
+
+  it('rejects sendSessionMessage when externalUserId mismatches session owner, reads routing.injectHintPrompt & optional skipResponseText, places context/hints before history, and resolves stateless approval via assistantId beyond 100 audit logs', async () => {
+    await seedBaseEntities({ withDecision: true });
+
+    // 1. session.externalUserId mismatch -> 404 session_not_found
+    const { orch: orchCheck } = createSeededDeps(vi.fn());
+    await expect(
+      orchCheck.sendSessionMessage({
+        appId: 'app1',
+        sessionId: 'ses1',
+        externalUserId: 'wrong-user',
+        message: 'hijack',
+      }),
+    ).rejects.toMatchObject({ statusCode: 404, code: 'session_not_found' });
+
+    // 2. routing.injectHintPrompt + optional skipResponseText + message assembly order (context/hint before history)
+    await store.createMessage({
+      id: 'hist_1',
+      appId: 'app1',
+      sessionId: 'ses1',
+      role: 'user',
+      content: [{ type: 'text', text: 'earlier question' }],
+      createdAt: new Date(Date.now() - 10_000),
+    });
+    await store.updateAssistant('ast1', {
+      decisionPolicy: {
+        routing: {
+          questions: { intent: { type: 'choice', instructions: 'classify', criteria: { work: 'work', chat: 'chat' } } },
+          injectHintPrompt: true,
+        },
+        skipRule: {
+          questionKey: 'intent',
+          expectedChoice: 'chat',
+          threshold: 0.99,
+        },
+      },
+    });
+
+    const chatComplete = vi.fn().mockResolvedValue({ content: 'Handled', model: 'mock-chat-v1' });
+    const decImpl = vi
+      .fn()
+      .mockResolvedValueOnce({
+        provider: 'dp1',
+        model: 'gemini-decision-2',
+        latencyMs: 5,
+        answers: { intent: { type: 'choice', choice: 'work', confidence: 0.9 } },
+      })
+      .mockResolvedValueOnce({
+        provider: 'dp1',
+        model: 'gemini-decision-2',
+        latencyMs: 5,
+        answers: { intent: { type: 'choice', choice: 'chat', confidence: 0.99 } },
+      });
+
+    const { orch } = createSeededDeps(chatComplete, decImpl);
+    await orch.sendSessionMessage({
+      appId: 'app1',
+      sessionId: 'ses1',
+      externalUserId: 'user-1',
+      context: 'tenant=acme',
+      message: 'work item',
+    });
+
+    const sentMsgs = chatComplete.mock.calls[0][0].messages as Array<{
+      role: string;
+      content: Array<{ text: string }>;
+    }>;
+    const msgTexts = sentMsgs.map((m) => `${m.role}:${m.content[0]?.text ?? ''}`);
+    const contextIdx = msgTexts.findIndex((s) => s.includes('Request context:'));
+    const hintIdx = msgTexts.findIndex((s) => s.includes('[Decision Pre-Gate Signals]'));
+    const historyIdx = msgTexts.findIndex((s) => s.includes('earlier question'));
+    expect(contextIdx).toBeGreaterThanOrEqual(0);
+    expect(hintIdx).toBeGreaterThan(contextIdx);
+    expect(historyIdx).toBeGreaterThan(hintIdx);
+
+    // Trigger skipRule with omitted skipResponseText -> defaults to ''
+    const skippedRes = await orch.sendSessionMessage({
+      appId: 'app1',
+      sessionId: 'ses1',
+      externalUserId: 'user-1',
+      message: 'hi',
+    });
+    expect(skippedRes.skippedByDecision).toBe(true);
+    expect(skippedRes.content).toBe('');
+
+    // 3. Stateless runStateless stores assistantId on ApprovalDoc and resolves it even with >100 newer audit logs
+    const now = new Date();
+    await store.createAssistant({
+      id: 'ast_other_first',
+      appId: 'app1',
+      name: 'Other Assistant',
+      systemPrompt: 'wrong',
+      chatProviderId: 'cp1',
+      allowedNamespaces: ['other'],
+      allowedTools: [],
+      deniedTools: [],
+      createdAt: new Date(now.getTime() - 100_000),
+      updatedAt: new Date(now.getTime() - 100_000),
+    });
+    const statChat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: '',
+        toolCalls: [{ id: 'tc_st', name: 'taskflow.create_task', arguments: { body: { title: 'PersistAid' } } }],
+      })
+      .mockResolvedValueOnce({ content: 'Done with assistantId' });
+    const { orch: statOrch } = createSeededDeps(statChat);
+    const paused = await statOrch.runStateless({
+      appId: 'app1',
+      assistantId: 'ast1',
+      externalUserId: 'cron-user',
+      input: 'Create task',
+    });
+    expect(paused.approval?.assistantId).toBe('ast1');
+
+    // Flood >100 newer audit_logs so original audit log falls outside the 100-entry window
+    for (let i = 0; i < 105; i += 1) {
+      await store.createAuditLog({
+        id: `aud_flood_${i}`,
+        appId: 'app1',
+        sessionId: null,
+        action: 'decision',
+        latencyMs: 1,
+        status: 'completed',
+        createdAt: new Date(Date.now() + 1_000 + i),
+      });
+    }
+
+    const confirmed = await statOrch.confirmApproval({
+      approvalId: paused.approval!.id,
+      appId: 'app1',
+      externalUserId: 'cron-user',
+      upstreamAuth: { taskflow: { bearerToken: 'TOK_STAT' } },
+    });
+    expect(confirmed.status).toBe('completed');
+    expect(confirmed.content).toBe('Done with assistantId');
+
+    // 4. Legacy approval (no assistantId, no audit match) must NOT fall back to arbitrary owned[0]
+    await store.updateAssistant('ast1', {
+      allowedNamespaces: ['taskflow'],
+      allowedTools: ['taskflow.list_tasks'], // create_task NOT in allowedTools!
+    });
+    await store.createApproval({
+      id: 'apr_legacy_nomatch',
+      appId: 'app1',
+      sessionId: null,
+      externalUserId: 'legacy-u',
+      status: 'pending',
+      toolName: 'taskflow.create_task',
+      arguments: { body: { title: 'Legacy' } },
+      summary: 'legacy',
+      loopSnapshot: {
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'legacy' }] }],
+        remainingToolCalls: [],
+        round: 0,
+        usedToolChars: 0,
+        toolCallId: 'tc_leg',
+      },
+      expiresAt: new Date(Date.now() + 60_000),
+      createdAt: new Date(),
+    });
+    // ast_other_first only allows ['other']; ast1 allows ['taskflow.list_tasks'] (ANDed).
+    // Neither matches taskflow.create_task, so legacy fallback uses synthetic fallback (not owned[0]!).
+    const legChat = vi.fn().mockResolvedValueOnce({ content: 'Legacy fallback resumed' });
+    const { orch: legOrch } = createSeededDeps(legChat);
+    const legRes = await legOrch.confirmApproval({
+      approvalId: 'apr_legacy_nomatch',
+      appId: 'app1',
+      externalUserId: 'legacy-u',
+      upstreamAuth: { taskflow: { bearerToken: 'TOK_LEG' } },
+    });
+    expect(legRes.status).toBe('completed');
+    // Synthetic fallback has allowedNamespaces: ['*'], whereas owned[0] ('ast_other_first') would have failed with tool_unavailable!
+    expect(legRes.content).toBe('Legacy fallback resumed');
+  });
 });

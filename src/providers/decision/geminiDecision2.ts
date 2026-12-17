@@ -54,7 +54,7 @@ export function createGeminiDecision2Provider(cfg: GeminiDecision2Config): Decis
 
       const timeoutMs = request.timeoutMs ?? defaultTimeoutMs;
       try {
-        const response = await fetchWithTimeout(
+        const handle = await fetchWithTimeout(
           fetchFn,
           endpoint,
           {
@@ -72,9 +72,13 @@ export function createGeminiDecision2Provider(cfg: GeminiDecision2Config): Decis
           timeoutMs,
           cfg.apiKey,
         );
-        await throwOnHttpError(response, cfg.apiKey);
-
-        const payload = (await response.json()) as { answers?: unknown };
+        let payload: { answers?: unknown };
+        try {
+          await throwOnHttpError(handle.response, cfg.apiKey);
+          payload = (await handle.response.json()) as { answers?: unknown };
+        } finally {
+          handle.clearTimeout();
+        }
         const answers = validateDecisionAnswers(request.questions, payload?.answers);
         circuitOpenUntil = null;
 

@@ -21,6 +21,11 @@ export interface DecisionAdapterConfig {
   defaultModel: string;
   options: ProviderOptions;
   fallbackChat?: ChatProvider;
+  fetchFn?: typeof fetch;
+}
+
+export interface ProviderRegistryOptions {
+  fetchFn?: typeof fetch;
 }
 
 export type DecisionAdapterFactory = (cfg: DecisionAdapterConfig) => DecisionProvider;
@@ -48,7 +53,13 @@ export class ProviderRegistry {
   private readonly chatCache = new Map<string, CachedChatEntry>();
   private readonly decisionCache = new Map<string, CachedDecisionEntry>();
 
-  constructor(private readonly encryptionKey: string) {
+  private readonly fetchFn?: typeof fetch;
+
+  constructor(
+    private readonly encryptionKey: string,
+    opts: ProviderRegistryOptions = {},
+  ) {
+    this.fetchFn = opts.fetchFn;
     this.registerChatAdapter('openai-compat', createOpenAiCompatProvider);
     this.registerChatAdapter('anthropic', createAnthropicProvider);
     this.registerChatAdapter('gemini', createGeminiChatProvider);
@@ -60,6 +71,7 @@ export class ProviderRegistry {
         apiKey: cfg.apiKey,
         baseUrl: cfg.baseUrl || undefined,
         model: cfg.defaultModel || undefined,
+        ...(cfg.fetchFn ? { fetchFn: cfg.fetchFn } : {}),
         ...(typeof cfg.options?.timeoutMs === 'number' ? { timeoutMs: cfg.options.timeoutMs } : {}),
         ...(typeof cfg.options?.cooldownMs === 'number' ? { cooldownMs: cfg.options.cooldownMs } : {}),
       }),
@@ -117,6 +129,7 @@ export class ProviderRegistry {
       defaultModel: doc.defaultModel,
       apiKey,
       options: doc.options,
+      ...(this.fetchFn ? { fetchFn: this.fetchFn } : {}),
     });
 
     this.chatCache.set(doc.id, {
@@ -156,6 +169,7 @@ export class ProviderRegistry {
       defaultModel: doc.defaultModel,
       options: doc.options,
       fallbackChat,
+      ...(this.fetchFn ? { fetchFn: this.fetchFn } : {}),
     });
 
     this.decisionCache.set(doc.id, {

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { Writable } from 'node:stream';
 import Fastify from 'fastify';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -434,7 +435,7 @@ describe('Aimian HTTP API routes', () => {
         name: 'DS',
         role: 'chat',
         adapter: 'openai-compat',
-        baseUrl: 'https://api.deepseek.com',
+        baseUrl: `${mocks.chatOrigin}/v1`,
         defaultModel: 'deepseek-chat',
         apiKey: 'sk-super-secret',
       },
@@ -731,13 +732,29 @@ describe('Aimian HTTP API routes', () => {
     expect(apiId).toBeTruthy();
   });
 
-  it('enforces SSRF, ownerAppId visibility, and secret redaction on fallback chat provider in POST /v1/providers/:id/test', async () => {
-    const ssrfFallbackRes = await app.inject({
+  it('enforces SSRF at registration/update/runtime, ownerAppId visibility, and secret redaction on fallback chat provider in POST /v1/providers/:id/test', async () => {
+    // Registration & PATCH enforce non-empty baseUrl for chat and reject SSRF targets
+    const missingBaseUrlRes = await app.inject({
       method: 'POST',
       url: '/v1/providers',
       headers: { 'x-aimian-api-key': adminKey },
       payload: {
-        name: 'SSRF Fallback Chat',
+        name: 'Chat Missing BaseUrl',
+        role: 'chat',
+        adapter: 'openai-compat',
+        defaultModel: 'gpt-4o-mini',
+        apiKey: 'sk-x',
+      },
+    });
+    expect(missingBaseUrlRes.statusCode).toBe(400);
+    expect(missingBaseUrlRes.json().error).toBe('invalid_provider');
+
+    const registerSsrfRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'SSRF Blocked On Create',
         role: 'chat',
         adapter: 'openai-compat',
         baseUrl: 'http://169.254.169.254/v1',
@@ -745,8 +762,50 @@ describe('Aimian HTTP API routes', () => {
         apiKey: 'sk-fallback-secret-ssrf',
       },
     });
-    expect(ssrfFallbackRes.statusCode).toBe(201);
-    const ssrfFallbackId = ssrfFallbackRes.json().id as string;
+    expect(registerSsrfRes.statusCode).toBe(400);
+    expect(registerSsrfRes.json().error).toBe('ssrf_blocked');
+
+    const validChatRes = await app.inject({
+      method: 'POST',
+      url: '/v1/providers',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        name: 'Valid Chat Before Ssrf Patch',
+        role: 'chat',
+        adapter: 'openai-compat',
+        baseUrl: `${mocks.chatOrigin}/v1`,
+        defaultModel: 'gpt-4o-mini',
+        apiKey: 'sk-valid',
+      },
+    });
+    expect(validChatRes.statusCode).toBe(201);
+    const validChatId = validChatRes.json().id as string;
+
+    const patchSsrfRes = await app.inject({
+      method: 'PATCH',
+      url: `/v1/providers/${validChatId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: { baseUrl: 'http://169.254.169.254/v1' },
+    });
+    expect(patchSsrfRes.statusCode).toBe(400);
+    expect(patchSsrfRes.json().error).toBe('ssrf_blocked');
+
+    // Seed a legacy SSRF fallback provider directly in DB to verify runtime & /test defense-in-depth
+    const ssrfFallbackId = 'prv_legacy_ssrf_fallback';
+    await store.createProvider({
+      id: ssrfFallbackId,
+      name: 'SSRF Fallback Chat',
+      ownerAppId: null,
+      role: 'chat',
+      adapter: 'openai-compat',
+      baseUrl: 'http://169.254.169.254/v1',
+      defaultModel: 'gpt-4o-mini',
+      encryptedApiKey: '',
+      isDefault: false,
+      options: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
 
     const decWithSsrfFallbackRes = await app.inject({
       method: 'POST',
@@ -855,6 +914,7 @@ describe('Aimian HTTP API routes', () => {
     expect(redactTestRes.json().error).not.toContain('sk-fallback-secret-leak');
 
     // Cleanup
+    await app.inject({ method: 'DELETE', url: `/v1/providers/${validChatId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
     await app.inject({ method: 'DELETE', url: `/v1/providers/${decWithSsrfFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
     await app.inject({ method: 'DELETE', url: `/v1/providers/${ssrfFallbackId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
     await app.inject({ method: 'DELETE', url: `/v1/providers/${sharedDecId}?force=true`, headers: { 'x-aimian-api-key': adminKey } });
@@ -1260,5 +1320,179 @@ describe('Aimian HTTP API routes', () => {
     } finally {
       await mcpApp.close();
     }
+  });
+
+  it('enforces 500 error log secret redaction, runtime provider SSRF protection, session user ownership, decisionPolicy Spec 5.5, and PATCH whitespace secret check', async () => {
+    // 1. 500 error log redaction (message, stack, details) + PINO_REDACT_PATHS
+    const logChunks: string[] = [];
+    const logStream = new Writable({
+      write(chunk, _enc, cb) {
+        logChunks.push(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk));
+        cb();
+      },
+    });
+    const throwingStore = {
+      findApiKeyByHash: store.findApiKeyByHash.bind(store),
+      createProvider: async () => {
+        const err = new Error('boom with sk-log-secret-1 and svc-log-secret-2 and tok-log-secret-3');
+        err.stack = 'Error: sk-log-secret-1 svc-log-secret-2 tok-log-secret-3\n    at test';
+        (err as unknown as Record<string, unknown>).details = {
+          nested: 'leaked svc-log-secret-2 and tok-log-secret-3',
+          arr: ['sk-log-secret-1'],
+        };
+        throw err;
+      },
+    } as unknown as AimianStore;
+
+    const logTestApp = await buildApp({
+      config: {
+        port: 0,
+        mongodbUri: '',
+        mongodbDb: 'aimian_api_test',
+        encryptionKey: TEST_ENCRYPTION_KEY,
+        bootstrapAdminKey: adminKey,
+        corsOrigins: [],
+        outboundAllowlist: [mocks.chatOrigin],
+        outboundDomainAllowlist: [],
+        outboundDomainDenylist: [],
+        exposeMcpServer: false,
+        allowStdioMcp: false,
+      },
+      store: throwingStore,
+      logger: { level: 'error', stream: logStream } as never,
+    });
+    try {
+      const boomRes = await logTestApp.inject({
+        method: 'POST',
+        url: '/v1/providers',
+        headers: { 'x-aimian-api-key': adminKey },
+        payload: {
+          name: 'Boom',
+          role: 'chat',
+          adapter: 'openai-compat',
+          baseUrl: `${mocks.chatOrigin}/v1`,
+          defaultModel: 'm',
+          apiKey: 'sk-log-secret-1',
+          serviceSecret: 'svc-log-secret-2',
+          authToken: 'tok-log-secret-3',
+        },
+      });
+      expect(boomRes.statusCode).toBe(500);
+      const allLogs = logChunks.join('');
+      expect(allLogs).toContain('Unhandled request error');
+      expect(allLogs).not.toContain('sk-log-secret-1');
+      expect(allLogs).not.toContain('svc-log-secret-2');
+      expect(allLogs).not.toContain('tok-log-secret-3');
+      expect(allLogs).toContain('***');
+    } finally {
+      await logTestApp.close();
+    }
+
+    // 2. Runtime provider SSRF protection via buildApp's ProviderRegistry
+    await store.createProvider({
+      id: 'prv_runtime_ssrf_chat',
+      name: 'Runtime SSRF Chat',
+      ownerAppId: null,
+      role: 'chat',
+      adapter: 'openai-compat',
+      baseUrl: 'http://127.0.0.1:9/v1', // not in outboundAllowlist!
+      defaultModel: 'm',
+      encryptedApiKey: '',
+      isDefault: false,
+      options: {},
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    });
+    const astSsrf = await app.inject({
+      method: 'POST',
+      url: '/v1/assistants',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        appId: 'app-ssrf-rt',
+        name: 'SSRF Runtime Ast',
+        systemPrompt: 'sys',
+        chatProviderId: 'prv_runtime_ssrf_chat',
+        decisionPolicy: {
+          routing: {
+            questions: { q: { type: 'noul', instructions: 'test' } },
+            injectHintPrompt: true,
+          },
+          skipRule: {
+            questionKey: 'q',
+            threshold: 0.99,
+          },
+        },
+      },
+    });
+    expect(astSsrf.statusCode).toBe(201);
+    const astSsrfId = astSsrf.json().id as string;
+    expect(astSsrf.json().decisionPolicy.routing.injectHintPrompt).toBe(true);
+
+    const rtKeyRes = await app.inject({
+      method: 'POST',
+      url: '/v1/api-keys',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: { appId: 'app-ssrf-rt', name: 'SSRF Key', scopes: ['runtime'], allowedNamespaces: [] },
+    });
+    const rtKey = rtKeyRes.json().key as string;
+
+    const rtSsrfRes = await app.inject({
+      method: 'POST',
+      url: `/v1/assistants/${astSsrfId}/run`,
+      headers: { 'x-aimian-api-key': rtKey },
+      payload: { input: 'hello' },
+    });
+    expect(rtSsrfRes.statusCode).toBe(500);
+
+    // 3. Session externalUserId ownership check
+    const sesOwnRes = await app.inject({
+      method: 'POST',
+      url: '/v1/sessions',
+      headers: { 'x-aimian-api-key': rtKey },
+      payload: { assistantId: astSsrfId, externalUserId: 'alice' },
+    });
+    expect(sesOwnRes.statusCode).toBe(201);
+    const sesOwnId = sesOwnRes.json().sessionId as string;
+
+    const hijackRes = await app.inject({
+      method: 'POST',
+      url: `/v1/sessions/${sesOwnId}/messages`,
+      headers: { 'x-aimian-api-key': rtKey },
+      payload: { externalUserId: 'bob', message: 'hijack' },
+    });
+    expect(hijackRes.statusCode).toBe(404);
+    expect(hijackRes.json().error).toBe('session_not_found');
+
+    // 4. PATCH /v1/mcp/apis/:id rejects whitespace-only serviceSecret
+    const apiCreateRes = await app.inject({
+      method: 'POST',
+      url: '/v1/mcp/apis',
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: {
+        namespace: 'ws-test',
+        format: 'manifest',
+        baseUrl: 'https://ws.example',
+        authConfig: { type: 'service_secret' },
+        serviceSecret: 'valid-secret',
+        endpoints: [{ name: 'ping', method: 'GET', path: '/ping' }],
+      },
+    });
+    expect(apiCreateRes.statusCode).toBe(201);
+    const wsApiId = apiCreateRes.json().id as string;
+
+    const patchWhitespaceRes = await app.inject({
+      method: 'PATCH',
+      url: `/v1/mcp/apis/${wsApiId}`,
+      headers: { 'x-aimian-api-key': adminKey },
+      payload: { serviceSecret: '   ' },
+    });
+    expect(patchWhitespaceRes.statusCode).toBe(400);
+    expect(patchWhitespaceRes.json().error).toBe('missing_service_secret');
+
+    // Cleanup
+    await app.inject({ method: 'DELETE', url: `/v1/mcp/apis/${wsApiId}`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/sessions/${sesOwnId}`, headers: { 'x-aimian-api-key': rtKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/assistants/${astSsrfId}`, headers: { 'x-aimian-api-key': adminKey } });
+    await app.inject({ method: 'DELETE', url: `/v1/providers/prv_runtime_ssrf_chat?force=true`, headers: { 'x-aimian-api-key': adminKey } });
   });
 });

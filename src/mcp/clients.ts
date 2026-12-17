@@ -381,6 +381,7 @@ export class ExternalMcpHub {
           inputSchema: rawTool.inputSchema,
           defaultPolicy,
           tags: [doc.namespace],
+          serverToolName: rawTool.name,
         };
       });
 
@@ -396,6 +397,10 @@ export class ExternalMcpHub {
     const cached = this.serverRawToolNames.get(doc.id)?.get(toolName);
     if (cached) {
       return cached;
+    }
+    const persisted = doc.cachedTools?.find((t) => t.name === toolName);
+    if (persisted?.serverToolName) {
+      return persisted.serverToolName;
     }
     const prefix = `${doc.namespace.trim()}.`;
     if (toolName.startsWith(prefix)) {

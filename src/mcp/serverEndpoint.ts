@@ -179,10 +179,10 @@ export function registerMcpServerEndpoint(
     };
 
     reply.raw.once('close', cleanup);
-    await server.connect(transport);
     reply.hijack();
 
     try {
+      await server.connect(transport);
       await transport.handleRequest(req.raw, reply.raw, req.body);
     } catch (err) {
       if (!reply.raw.headersSent) {
@@ -200,6 +200,7 @@ export function registerMcpServerEndpoint(
         );
       }
     } finally {
+      reply.raw.off('close', cleanup);
       cleanup();
     }
   });

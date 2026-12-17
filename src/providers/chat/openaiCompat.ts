@@ -9,6 +9,7 @@ import type {
 } from '../types.js';
 import {
   buildUsage,
+  createWireToolNameMapper,
   fetchWithTimeout,
   joinTextBlocks,
   parseSseStream,
@@ -16,6 +17,8 @@ import {
   safeParseJsonObject,
   stripTrailingSlash,
   throwOnHttpError,
+  type FetchTimeoutHandle,
+  type WireToolNameMapper,
 } from './utils.js';
 
 const CHINESE_CHAR_REGEX = /[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff]+/g;
@@ -43,11 +46,15 @@ interface OpenAiMessagePayload {
   tool_call_id?: string;
 }
 
-function toOpenAiMessages(messages: ChatMessage[], includeTools: boolean): OpenAiMessagePayload[] {
+function toOpenAiMessages(
+  messages: ChatMessage[],
+  includeTools: boolean,
+  toWire: (name: string) => string,
+): OpenAiMessagePayload[] {
   if (!includeTools) {
     return messages.map((msg) => {
       if (msg.role === 'tool') {
-        const label = msg.toolName ?? msg.toolCallId ?? 'tool';
+        const label = msg.toolName ? toWire(msg.toolName) : (msg.toolCallId ?? 'tool');
         return {
           role: 'user',
           content: `[Tool Result (${label})]: ${joinTextBlocks(msg.content)}`,
@@ -56,7 +63,7 @@ function toOpenAiMessages(messages: ChatMessage[], includeTools: boolean): OpenA
       if (msg.role === 'assistant' && msg.toolCalls && msg.toolCalls.length > 0) {
         const text = joinTextBlocks(msg.content);
         const callSummary = msg.toolCalls
-          .map((tc) => `[Tool Call: ${tc.name}(${JSON.stringify(tc.arguments ?? {})})]`)
+          .map((tc) => `[Tool Call: ${toWire(tc.name)}(${JSON.stringify(tc.arguments ?? {})})]`)
           .join('\n');
         return {
           role: 'assistant',
@@ -87,7 +94,7 @@ function toOpenAiMessages(messages: ChatMessage[], includeTools: boolean): OpenA
           id: tc.id,
           type: 'function',
           function: {
-            name: tc.name,
+            name: toWire(tc.name),
             arguments: JSON.stringify(tc.arguments ?? {}),
           },
         })),
@@ -104,12 +111,13 @@ function buildPayload(
   cfg: ChatAdapterConfig,
   request: ChatRequest,
   opts: { useJsonMode: boolean; useTools: boolean; stream: boolean },
+  mapper: WireToolNameMapper,
 ): Record<string, unknown> {
   const model = request.model ?? cfg.defaultModel;
   const body: Record<string, unknown> = {
     ...(cfg.options?.extraBody ?? {}),
     model,
-    messages: toOpenAiMessages(request.messages, opts.useTools),
+    messages: toOpenAiMessages(request.messages, opts.useTools, mapper.toWire),
     max_tokens: request.maxTokens,
     ...(opts.stream ? { stream: true } : {}),
   };
@@ -124,7 +132,7 @@ function buildPayload(
     body.tools = request.tools.map((t) => ({
       type: 'function',
       function: {
-        name: t.name,
+        name: mapper.toWire(t.name),
         description: t.description,
         parameters: t.inputSchema,
       },
@@ -138,7 +146,8 @@ async function postWith400Fallback(
   cfg: ChatAdapterConfig,
   request: ChatRequest,
   stream: boolean,
-): Promise<Response> {
+  mapper: WireToolNameMapper,
+): Promise<FetchTimeoutHandle> {
   const fetchFn = cfg.fetchFn ?? fetch;
   const url = `${stripTrailingSlash(cfg.baseUrl)}/chat/completions`;
   const headers: Record<string, string> = {
@@ -159,11 +168,10 @@ async function postWith400Fallback(
     attempts.push({ useJsonMode: false, useTools: false });
   }
 
-  let lastResponse: Response | undefined;
   for (let i = 0; i < attempts.length; i++) {
     const attempt = attempts[i];
-    const body = buildPayload(cfg, request, { ...attempt, stream });
-    const response = await fetchWithTimeout(
+    const body = buildPayload(cfg, request, { ...attempt, stream }, mapper);
+    const handle = await fetchWithTimeout(
       fetchFn,
       url,
       {
@@ -175,16 +183,24 @@ async function postWith400Fallback(
       cfg.apiKey,
     );
 
-    if (response.status === 400 && i < attempts.length - 1) {
-      lastResponse = response;
+    if (handle.response.status === 400 && i < attempts.length - 1) {
+      try {
+        await handle.response.body?.cancel().catch(() => {});
+      } finally {
+        handle.clearTimeout();
+      }
       continue;
     }
 
-    await throwOnHttpError(response, cfg.apiKey);
-    return response;
+    try {
+      await throwOnHttpError(handle.response, cfg.apiKey);
+      return handle;
+    } catch (err) {
+      handle.clearTimeout();
+      throw err;
+    }
   }
 
-  await throwOnHttpError(lastResponse!, cfg.apiKey);
   throw new Error('Unreachable');
 }
 
@@ -217,7 +233,8 @@ export function createOpenAiCompatProvider(cfg: ChatAdapterConfig): ChatProvider
     label: cfg.label ?? `OpenAI-Compatible (${cfg.defaultModel})`,
 
     async complete(request: ChatRequest): Promise<ChatResponse> {
-      const response = await postWith400Fallback(cfg, request, false);
+      const mapper = createWireToolNameMapper(request);
+      const { response, clearTimeout } = await postWith400Fallback(cfg, request, false, mapper);
       let data: {
         model?: string;
         choices?: Array<{
@@ -238,13 +255,15 @@ export function createOpenAiCompatProvider(cfg: ChatAdapterConfig): ChatProvider
         data = (await response.json()) as typeof data;
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       const choice = data.choices?.[0];
       const content = cleanText(extractOpenAiContent(choice?.message?.content));
       const toolCalls: ToolCall[] | undefined = choice?.message?.tool_calls?.map((tc, idx) => ({
         id: tc.id ?? `call_${idx}`,
-        name: tc.function?.name ?? '',
+        name: mapper.fromWire(tc.function?.name ?? ''),
         arguments: safeParseJsonObject(tc.function?.arguments ?? ''),
       }));
 
@@ -264,7 +283,8 @@ export function createOpenAiCompatProvider(cfg: ChatAdapterConfig): ChatProvider
     },
 
     async *stream(request: ChatRequest): AsyncIterable<ChatChunk> {
-      const response = await postWith400Fallback(cfg, request, true);
+      const mapper = createWireToolNameMapper(request);
+      const { response, clearTimeout } = await postWith400Fallback(cfg, request, true, mapper);
       let fullText = '';
       let finishReason: string | undefined;
       let model = request.model ?? cfg.defaultModel;
@@ -357,13 +377,15 @@ export function createOpenAiCompatProvider(cfg: ChatAdapterConfig): ChatProvider
         }
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       const finalizedToolCalls: ToolCall[] = [];
       for (const [, entry] of [...pendingTools.entries()].sort((a, b) => a[0] - b[0])) {
         const toolCall: ToolCall = {
           id: entry.id,
-          name: entry.name,
+          name: mapper.fromWire(entry.name),
           arguments: safeParseJsonObject(entry.rawArgs),
         };
         finalizedToolCalls.push(toolCall);

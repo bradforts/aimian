@@ -6,7 +6,7 @@ import type {
   AssistantLoopConfig,
 } from '../storage/types.js';
 import type { EffectiveTool, UpstreamAuthMap } from '../mcp/types.js';
-import { redactSecrets } from '../security/redact.js';
+import { redactSecrets, redactUnknown } from '../security/redact.js';
 import {
   AimianError,
   BadRequestError,
@@ -23,6 +23,7 @@ import {
 export { AimianError, BadRequestError, ConflictError, NotFoundError };
 
 export interface ApprovalExecutionContext {
+  assistantId?: string;
   chatProvider: ChatProvider;
   model?: string;
   tools: EffectiveTool[];
@@ -70,7 +71,7 @@ function redactErrorSecrets(err: unknown, secrets: string[]): Error {
   if (err instanceof AimianError) {
     const safeMsg = redactSecrets(err.message, secrets);
     const safeDetails = err.details
-      ? (JSON.parse(redactSecrets(JSON.stringify(err.details), secrets)) as Record<string, unknown>)
+      ? (redactUnknown(err.details, secrets) as Record<string, unknown>)
       : undefined;
     if (err instanceof BadRequestError) {
       return new BadRequestError(safeMsg, err.code, safeDetails);
@@ -100,14 +101,10 @@ function redactErrorSecrets(err: unknown, secrets: string[]): Error {
  * and tool-loop snapshot resumption.
  */
 export class ApprovalService {
-  private readonly ajv: Ajv;
-
   constructor(
     private readonly store: AimianStore,
     private readonly now: () => number = () => Date.now(),
-  ) {
-    this.ajv = new Ajv({ allErrors: true, strict: false });
-  }
+  ) {}
 
   private assertOwned(
     doc: ApprovalDoc | null,
@@ -170,9 +167,10 @@ export class ApprovalService {
       );
     }
 
+    const ajv = new Ajv({ allErrors: true, strict: false });
     let validate: ReturnType<Ajv['compile']>;
     try {
-      validate = this.ajv.compile(tool.inputSchema ?? { type: 'object' });
+      validate = ajv.compile(tool.inputSchema ?? { type: 'object' });
     } catch (err) {
       throw new BadRequestError(
         `Tool input JSON schema is invalid: ${err instanceof Error ? err.message : String(err)}`,
@@ -182,7 +180,7 @@ export class ApprovalService {
 
     const valid = validate(editedArguments);
     if (!valid) {
-      const details = this.ajv.errorsText(validate.errors);
+      const details = ajv.errorsText(validate.errors);
       throw new BadRequestError(
         `editedArguments failed JSON schema validation: ${details}`,
         'invalid_arguments',
@@ -268,6 +266,7 @@ export class ApprovalService {
         store: this.store,
         appId: input.appId,
         sessionId: claimed.sessionId,
+        assistantId: ctx.assistantId ?? claimed.assistantId,
         externalUserId: input.externalUserId,
         approval: claimed,
         toolResultContent: serializedResult,
@@ -345,6 +344,7 @@ export class ApprovalService {
         store: this.store,
         appId: input.appId,
         sessionId: rejected.sessionId,
+        assistantId: ctx.assistantId ?? rejected.assistantId,
         externalUserId: input.externalUserId,
         approval: rejected,
         toolResultContent: rejectionPayload,

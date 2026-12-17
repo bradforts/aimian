@@ -16,6 +16,7 @@ import {
   redactErrorMessage,
   stripTrailingSlash,
   throwOnHttpError,
+  type FetchTimeoutHandle,
 } from './utils.js';
 
 type GeminiPart =
@@ -192,7 +193,7 @@ function mapGeminiFunctionCall(
 export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
   const cleanText = (text: string): string => (cfg.options?.stripChinese ? stripChinese(text) : text);
 
-  const send = async (request: ChatRequest, stream: boolean): Promise<Response> => {
+  const send = async (request: ChatRequest, stream: boolean): Promise<FetchTimeoutHandle> => {
     const fetchFn = cfg.fetchFn ?? fetch;
     const model = request.model ?? cfg.defaultModel;
     const base = stripTrailingSlash(cfg.baseUrl);
@@ -200,7 +201,7 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
       ? `${base}/models/${model}:streamGenerateContent?alt=sse`
       : `${base}/models/${model}:generateContent`;
 
-    const response = await fetchWithTimeout(
+    const handle = await fetchWithTimeout(
       fetchFn,
       url,
       {
@@ -214,8 +215,13 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
       request.timeoutMs,
       cfg.apiKey,
     );
-    await throwOnHttpError(response, cfg.apiKey);
-    return response;
+    try {
+      await throwOnHttpError(handle.response, cfg.apiKey);
+      return handle;
+    } catch (err) {
+      handle.clearTimeout();
+      throw err;
+    }
   };
 
   return {
@@ -223,13 +229,15 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
     label: cfg.label ?? `Gemini (${cfg.defaultModel})`,
 
     async complete(request: ChatRequest): Promise<ChatResponse> {
-      const response = await send(request, false);
+      const { response, clearTimeout } = await send(request, false);
       let data: GeminiResponsePayload;
 
       try {
         data = (await response.json()) as GeminiResponsePayload;
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       const candidate = data.candidates?.[0];
@@ -262,7 +270,7 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
     },
 
     async *stream(request: ChatRequest): AsyncIterable<ChatChunk> {
-      const response = await send(request, true);
+      const { response, clearTimeout } = await send(request, true);
       let fullText = '';
       let finishReason: string | undefined;
       let usage: ChatResponse['usage'];
@@ -308,6 +316,8 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
         }
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       yield {

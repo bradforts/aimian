@@ -32,12 +32,13 @@ import type { ExternalMcpHub } from '../mcp/clients.js';
 import {
   AIMIAN_SEARCH_TOOLS_NAME,
   createSearchToolsMetaTool,
+  filterAllowedTools,
   resolveEffectiveToolsForApp,
   selectToolsForTurn,
 } from '../mcp/router.js';
 import type { McpServerExecuteToolInput } from '../mcp/serverEndpoint.js';
 import { decryptSecret } from '../security/crypto.js';
-import { redactSecrets } from '../security/redact.js';
+import { redactSecrets, redactUnknown } from '../security/redact.js';
 import type { SsrfOptions } from '../security/ssrf.js';
 import { loadSessionContext, maybeCompactSession } from './memory.js';
 import {
@@ -289,27 +290,6 @@ function formatDecisionHintPrompt(result: DecisionResult): string {
   return lines.join('\n');
 }
 
-function redactUnknown(value: unknown, secrets: string[], seen = new WeakSet<object>()): unknown {
-  if (typeof value === 'string') {
-    return redactSecrets(value, secrets);
-  }
-  if (Array.isArray(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
-    return value.map((item) => redactUnknown(item, secrets, seen));
-  }
-  if (isPlainObject(value)) {
-    if (seen.has(value)) return value;
-    seen.add(value);
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) {
-      out[k] = redactUnknown(v, secrets, seen);
-    }
-    return out;
-  }
-  return value;
-}
-
 function redactErrorSecrets(err: unknown, secrets: string[]): Error {
   if (secrets.length === 0) {
     return err instanceof Error ? err : new Error(String(err));
@@ -408,7 +388,11 @@ export class AgentOrchestrator {
    */
   async sendSessionMessage(input: SendSessionMessageInput): Promise<OrchestratorResult> {
     const session = await this.store.getSession(input.sessionId);
-    if (!session || session.appId !== input.appId) {
+    if (
+      !session ||
+      session.appId !== input.appId ||
+      (input.externalUserId !== undefined && input.externalUserId !== session.externalUserId)
+    ) {
       throw new NotFoundError(`Session "${input.sessionId}" not found`, 'session_not_found');
     }
 
@@ -826,6 +810,7 @@ export class AgentOrchestrator {
         store: this.store,
         appId,
         sessionId: session?.id ?? null,
+        assistantId: assistant.id,
         externalUserId,
         chatProvider,
         model,
@@ -1031,10 +1016,12 @@ export class AgentOrchestrator {
       }
     }
 
+    const catalog = await this.loadToolsForApp(approval.appId);
     const assistant = await this.resolveAssistantForApproval(
       approval,
       session,
       assistantIdHint,
+      catalog.effectiveTools,
     );
 
     const chatProviderDoc = assistant
@@ -1051,7 +1038,6 @@ export class AgentOrchestrator {
         )).bundle
       : undefined;
 
-    const catalog = await this.loadToolsForApp(approval.appId);
     const executionDecisionProvider = this.wrapDecisionProviderWithFallback(
       decisionBundle,
       approval.appId,
@@ -1127,6 +1113,7 @@ export class AgentOrchestrator {
       chatProvider,
       model,
       executionContext: {
+        ...(assistant ? { assistantId: assistant.id } : {}),
         chatProvider,
         model,
         tools,
@@ -1142,9 +1129,13 @@ export class AgentOrchestrator {
     approval: ApprovalDoc,
     session: SessionDoc | null,
     assistantIdHint?: string,
+    effectiveTools?: EffectiveTool[],
   ): Promise<AssistantDoc | null> {
     if (session) {
       return this.requireOwnedAssistant(session.assistantId, approval.appId);
+    }
+    if (approval.assistantId) {
+      return this.requireOwnedAssistant(approval.assistantId, approval.appId);
     }
     if (assistantIdHint) {
       return this.requireOwnedAssistant(assistantIdHint, approval.appId);
@@ -1167,15 +1158,30 @@ export class AgentOrchestrator {
     if (typeof this.store.listAssistants === 'function') {
       const assistants = await this.store.listAssistants(approval.appId);
       const owned = assistants.filter((a) => a.appId === approval.appId);
-      const matched = owned.find(
-        (a) =>
-          !a.deniedTools.includes(approval.toolName) &&
-          (a.allowedTools.includes(approval.toolName) ||
-            a.allowedNamespaces.includes('*') ||
-            a.allowedNamespaces.some((ns) => approval.toolName.startsWith(`${ns}.`))),
-      );
+      const targetTool = effectiveTools?.find((t) => t.name === approval.toolName);
+      const matched = owned.find((a) => {
+        if (targetTool) {
+          return filterAllowedTools([targetTool], a).length > 0;
+        }
+        if (a.deniedTools.includes(approval.toolName)) {
+          return false;
+        }
+        if (a.allowedNamespaces.length === 0 && a.allowedTools.length === 0) {
+          return false;
+        }
+        if (
+          a.allowedNamespaces.length > 0 &&
+          !a.allowedNamespaces.includes('*') &&
+          !a.allowedNamespaces.some((ns) => approval.toolName.startsWith(`${ns}.`))
+        ) {
+          return false;
+        }
+        if (a.allowedTools.length > 0 && !a.allowedTools.includes(approval.toolName)) {
+          return false;
+        }
+        return true;
+      });
       if (matched) return matched;
-      if (owned.length > 0) return owned[0]!;
     }
     return null;
   }
@@ -1355,7 +1361,8 @@ export class AgentOrchestrator {
       }
 
       const tagHits = extractDecisionTagHits(result, policy?.routing?.tagMap);
-      const hintPrompt = policy?.injectHintPrompt ? formatDecisionHintPrompt(result) : undefined;
+      const shouldInjectHint = policy?.routing?.injectHintPrompt ?? policy?.injectHintPrompt;
+      const hintPrompt = shouldInjectHint ? formatDecisionHintPrompt(result) : undefined;
 
       return {
         decisionResult: result,
@@ -1508,7 +1515,6 @@ export class AgentOrchestrator {
         content: [{ type: 'text', text: opts.systemPrompt }],
       });
     }
-    messages.push(...opts.historyMessages);
     if (opts.contextText) {
       messages.push({
         role: 'system',
@@ -1521,6 +1527,7 @@ export class AgentOrchestrator {
         content: [{ type: 'text', text: opts.decisionHintPrompt }],
       });
     }
+    messages.push(...opts.historyMessages);
     messages.push(...opts.inputMessages);
     return messages;
   }

@@ -113,6 +113,7 @@ const decisionPolicySchema = z.object({
     .object({
       questions: z.record(decisionQuestionSchema),
       tagMap: z.record(z.record(z.array(z.string()))).optional(),
+      injectHintPrompt: z.boolean().optional(),
     })
     .optional(),
   skipRule: z
@@ -120,7 +121,7 @@ const decisionPolicySchema = z.object({
       questionKey: z.string().min(1),
       threshold: z.number().min(0).max(1).optional(),
       expectedChoice: z.string().min(1).optional(),
-      skipResponseText: z.string(),
+      skipResponseText: z.string().optional(),
       persistSkipped: z.boolean().optional(),
     })
     .optional(),
@@ -320,6 +321,12 @@ function validateProviderConfig(input: {
   if (input.role === 'decision' && CHAT_ADAPTERS.has(input.adapter)) {
     throw new BadRequestError(
       `Adapter "${input.adapter}" requires role "chat"`,
+      'invalid_provider',
+    );
+  }
+  if (input.role === 'chat' && !input.baseUrl.trim()) {
+    throw new BadRequestError(
+      'baseUrl is required for chat providers',
       'invalid_provider',
     );
   }
@@ -538,6 +545,9 @@ export async function registerAdminRoutes(
       baseUrl: body.baseUrl,
       defaultModel: body.defaultModel,
     });
+    if (body.baseUrl) {
+      await assertSsrfAllowed(body.baseUrl, ssrf);
+    }
 
     const encryptedApiKey = body.apiKey
       ? encryptSecret(body.apiKey, config.encryptionKey)
@@ -588,6 +598,9 @@ export async function registerAdminRoutes(
       baseUrl: nextBaseUrl,
       defaultModel: nextModel,
     });
+    if (nextBaseUrl) {
+      await assertSsrfAllowed(nextBaseUrl, ssrf);
+    }
 
     const patch: Partial<Omit<ProviderDoc, 'id' | 'createdAt'>> = {
       ...(body.name !== undefined ? { name: body.name } : {}),
@@ -906,7 +919,7 @@ export async function registerAdminRoutes(
     let nextEncryptedSecret = existing.encryptedSecret;
     if (rawSecret !== undefined) {
       nextEncryptedSecret =
-        rawSecret.length > 0 ? encryptSecret(rawSecret, config.encryptionKey) : '';
+        rawSecret.trim().length > 0 ? encryptSecret(rawSecret, config.encryptionKey) : '';
     }
     if (nextAuthConfig.type === 'service_secret' && !nextEncryptedSecret) {
       throw new BadRequestError(

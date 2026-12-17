@@ -228,12 +228,16 @@ function buildRequestParts(
   const pathParams = binding.params.filter((p) => p.in === 'path');
   for (const param of pathParams) {
     const val = args[param.name];
-    if (val === undefined || val === null || String(val) === '') {
+    const strVal = val === undefined || val === null ? '' : String(val);
+    if (strVal === '') {
       throw new Error(`Missing required path parameter: ${param.name}`);
+    }
+    if (strVal === '.' || strVal === '..') {
+      throw new Error(`Invalid path parameter "${param.name}": path traversal segment not allowed`);
     }
     renderedUrl = renderedUrl.replaceAll(
       `{${param.name}}`,
-      encodeURIComponent(String(val)),
+      encodeURIComponent(strVal),
     );
   }
 
@@ -344,12 +348,25 @@ export async function executeHttpTool(opts: {
     };
   }
 
-  const authRes = resolveNamespaceAuth({
-    namespace: opts.tool.namespace,
-    authConfig: opts.authConfig,
-    decryptedServiceSecret: opts.decryptedServiceSecret,
-    upstreamAuth: opts.upstreamAuth,
-  });
+  let authRes: AuthResolution;
+  try {
+    authRes = resolveNamespaceAuth({
+      namespace: opts.tool.namespace,
+      authConfig: opts.authConfig,
+      decryptedServiceSecret: opts.decryptedServiceSecret,
+      upstreamAuth: opts.upstreamAuth,
+    });
+  } catch (err) {
+    const fallbackSecrets = opts.decryptedServiceSecret ? [opts.decryptedServiceSecret] : [];
+    return {
+      ok: false,
+      errorCode: 'invalid_args',
+      outputText: redactSecrets(
+        err instanceof Error ? err.message : String(err),
+        fallbackSecrets,
+      ),
+    };
+  }
   if (authRes.error) {
     return authRes.error;
   }

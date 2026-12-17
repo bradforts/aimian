@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { loadConfig } from '../../src/config.js';
 import { encryptSecret, decryptSecret, generateApiKey, hashApiKey } from '../../src/security/crypto.js';
 import { assertOutboundUrlAllowed } from '../../src/security/ssrf.js';
-import { redactSecrets, PINO_REDACT_PATHS } from '../../src/security/redact.js';
+import { redactSecrets, redactUnknown, PINO_REDACT_PATHS } from '../../src/security/redact.js';
 
 describe('security primitives', () => {
   it('encrypts and decrypts secrets with AES-256-GCM and rejects tampered ciphertext', () => {
@@ -81,6 +81,25 @@ describe('security primitives', () => {
     expect(PINO_REDACT_PATHS).toContain('req.headers["x-aimian-api-key"]');
     expect(PINO_REDACT_PATHS).toContain('req.headers.authorization');
     expect(PINO_REDACT_PATHS).toContain('req.headers["x-goog-api-key"]');
+    expect(PINO_REDACT_PATHS).toContain('req.body.serviceSecret');
+    expect(PINO_REDACT_PATHS).toContain('req.body.authToken');
+    expect(PINO_REDACT_PATHS).toContain('serviceSecret');
+    expect(PINO_REDACT_PATHS).toContain('authToken');
+
+    const nullProtoObj = Object.create(null) as Record<string, unknown>;
+    nullProtoObj.msg = 'leaked tok-xyz here';
+    const createdDate = new Date('2026-01-01T00:00:00.000Z');
+    const redacted = redactUnknown(
+      {
+        arr: ['a tok-xyz b', 42],
+        nested: nullProtoObj,
+        when: createdDate,
+      },
+      ['tok-xyz'],
+    ) as { arr: unknown[]; nested: Record<string, unknown>; when: Date };
+    expect(redacted.arr).toEqual(['a *** b', 42]);
+    expect(redacted.nested.msg).toBe('leaked *** here');
+    expect(redacted.when).toBe(createdDate);
 
     const cfg = loadConfig({
       AIMIAN_ENCRYPTION_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',

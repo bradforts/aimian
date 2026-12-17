@@ -10,6 +10,7 @@ import type {
 import { stripChinese } from './openaiCompat.js';
 import {
   buildUsage,
+  createWireToolNameMapper,
   fetchWithTimeout,
   joinTextBlocks,
   parseSseStream,
@@ -17,6 +18,8 @@ import {
   safeParseJsonObject,
   stripTrailingSlash,
   throwOnHttpError,
+  type FetchTimeoutHandle,
+  type WireToolNameMapper,
 } from './utils.js';
 
 type AnthropicBlock =
@@ -29,7 +32,10 @@ interface AnthropicMessagePayload {
   content: AnthropicBlock[];
 }
 
-function toAnthropicMessages(messages: ChatMessage[]): {
+function toAnthropicMessages(
+  messages: ChatMessage[],
+  toWire: (name: string) => string,
+): {
   system?: string;
   messages: AnthropicMessagePayload[];
 } {
@@ -78,7 +84,7 @@ function toAnthropicMessages(messages: ChatMessage[]): {
         blocks.push({
           type: 'tool_use',
           id: tc.id,
-          name: tc.name,
+          name: toWire(tc.name),
           input: tc.arguments ?? {},
         });
       }
@@ -103,8 +109,9 @@ function buildAnthropicBody(
   cfg: ChatAdapterConfig,
   request: ChatRequest,
   stream: boolean,
+  mapper: WireToolNameMapper,
 ): Record<string, unknown> {
-  const { system, messages } = toAnthropicMessages(request.messages);
+  const { system, messages } = toAnthropicMessages(request.messages, mapper.toWire);
   const body: Record<string, unknown> = {
     ...(cfg.options?.extraBody ?? {}),
     model: request.model ?? cfg.defaultModel,
@@ -121,7 +128,7 @@ function buildAnthropicBody(
   }
   if (request.tools && request.tools.length > 0) {
     body.tools = request.tools.map((t) => ({
-      name: t.name,
+      name: mapper.toWire(t.name),
       description: t.description,
       input_schema: t.inputSchema,
     }));
@@ -141,9 +148,13 @@ function resolveMessagesUrl(baseUrl: string): string {
 export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
   const cleanText = (text: string): string => (cfg.options?.stripChinese ? stripChinese(text) : text);
 
-  const send = async (request: ChatRequest, stream: boolean): Promise<Response> => {
+  const send = async (
+    request: ChatRequest,
+    stream: boolean,
+    mapper: WireToolNameMapper,
+  ): Promise<FetchTimeoutHandle> => {
     const fetchFn = cfg.fetchFn ?? fetch;
-    const response = await fetchWithTimeout(
+    const handle = await fetchWithTimeout(
       fetchFn,
       resolveMessagesUrl(cfg.baseUrl),
       {
@@ -153,13 +164,18 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
           'x-api-key': cfg.apiKey,
           'anthropic-version': '2023-06-01',
         },
-        body: JSON.stringify(buildAnthropicBody(cfg, request, stream)),
+        body: JSON.stringify(buildAnthropicBody(cfg, request, stream, mapper)),
       },
       request.timeoutMs,
       cfg.apiKey,
     );
-    await throwOnHttpError(response, cfg.apiKey);
-    return response;
+    try {
+      await throwOnHttpError(handle.response, cfg.apiKey);
+      return handle;
+    } catch (err) {
+      handle.clearTimeout();
+      throw err;
+    }
   };
 
   return {
@@ -167,7 +183,8 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
     label: cfg.label ?? `Anthropic (${cfg.defaultModel})`,
 
     async complete(request: ChatRequest): Promise<ChatResponse> {
-      const response = await send(request, false);
+      const mapper = createWireToolNameMapper(request);
+      const { response, clearTimeout } = await send(request, false, mapper);
       let data: {
         model?: string;
         stop_reason?: string;
@@ -188,6 +205,8 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
         data = (await response.json()) as typeof data;
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       const textParts: string[] = [];
@@ -199,7 +218,7 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
         } else if (block.type === 'tool_use' && block.name) {
           toolCalls.push({
             id: block.id ?? `tu_${toolCalls.length}`,
-            name: block.name,
+            name: mapper.fromWire(block.name),
             arguments: block.input && typeof block.input === 'object' ? block.input : {},
           });
         }
@@ -217,7 +236,8 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
     },
 
     async *stream(request: ChatRequest): AsyncIterable<ChatChunk> {
-      const response = await send(request, true);
+      const mapper = createWireToolNameMapper(request);
+      const { response, clearTimeout } = await send(request, true, mapper);
       let fullText = '';
       let finishReason: string | undefined;
       let model = request.model ?? cfg.defaultModel;
@@ -299,7 +319,7 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
               activeToolBlocks.delete(idx);
               const toolCall: ToolCall = {
                 id: entry.id,
-                name: entry.name,
+                name: mapper.fromWire(entry.name),
                 arguments: safeParseJsonObject(entry.rawJson),
               };
               finalizedToolCalls.push(toolCall);
@@ -316,6 +336,8 @@ export function createAnthropicProvider(cfg: ChatAdapterConfig): ChatProvider {
         }
       } catch (err) {
         throw new Error(redactErrorMessage(err, cfg.apiKey));
+      } finally {
+        clearTimeout();
       }
 
       const usage = buildUsage(inputTokens, outputTokens);

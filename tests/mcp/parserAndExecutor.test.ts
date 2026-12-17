@@ -1,3 +1,4 @@
+import { Ajv } from 'ajv';
 import { describe, it, expect, vi } from 'vitest';
 import { parseOpenApiSpec, parseJsonManifest } from '../../src/mcp/parser.js';
 import { executeHttpTool } from '../../src/mcp/executor.js';
@@ -371,5 +372,116 @@ paths:
     expect(cappedRes.truncated).toBe(true);
     expect(chunksRead).toBeLessThan(20);
     expect(cappedRes.outputText.length).toBeLessThanOrEqual(4096 + 64);
+  });
+
+  it('strips boolean required from manifest param subschemas, ignores unused OpenAPI $refs, and rejects CRLF forward_headers + dot-segment path traversal', async () => {
+    // 1. Manifest boolean `required` stripped so Ajv compiles cleanly
+    const [manifestTool] = parseJsonManifest({
+      namespace: 'orders',
+      baseUrl: 'https://api.orders.example',
+      endpoints: [
+        {
+          name: 'get_order',
+          method: 'GET',
+          path: '/orders/{id}',
+          pathParams: { id: { type: 'string', required: true } },
+          querySchema: { includeItems: { type: 'boolean', required: true } },
+          headers: { 'X-Trace': { type: 'string', required: false } },
+        },
+      ],
+    });
+    expect((manifestTool.inputSchema as any).properties.id.required).toBeUndefined();
+    expect((manifestTool.inputSchema as any).properties.includeItems.required).toBeUndefined();
+    expect((manifestTool.inputSchema as any).properties['X-Trace'].required).toBeUndefined();
+    expect((manifestTool.inputSchema as any).required).toEqual(['id', 'includeItems']);
+
+    const ajv = new Ajv({ allErrors: true, strict: false });
+    const validate = ajv.compile(manifestTool.inputSchema);
+    expect(validate({ id: 'ord_1', includeItems: true })).toBe(true);
+
+    // 2. OpenAPI unused responses / callbacks / examples $ref ignored while pathItem/parameters/requestBody resolve
+    const openApiWithExternalUnusedRefs = {
+      openapi: '3.0.3',
+      servers: [{ url: 'https://api.items.example' }],
+      components: {
+        pathItems: {
+          ItemsPath: {
+            parameters: [{ $ref: '#/components/parameters/OrgParam' }],
+            post: {
+              operationId: 'createItem',
+              requestBody: { $ref: '#/components/requestBodies/ItemBody' },
+              callbacks: {
+                onEvent: { '{$request.body#/cbUrl}': { $ref: './external-callback.yaml#/Cb' } },
+              },
+              responses: {
+                '200': { $ref: './external-errors.yaml#/OkResponse' },
+              },
+            },
+          },
+        },
+        parameters: {
+          OrgParam: {
+            name: 'org',
+            in: 'query',
+            required: true,
+            schema: { type: 'string' },
+            examples: { sample: { $ref: './external-ex.yaml#/OrgEx' } },
+          },
+        },
+        requestBodies: {
+          ItemBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: { type: 'object', properties: { name: { type: 'string' } } },
+                examples: { sample: { $ref: './external-ex.yaml#/BodyEx' } },
+              },
+            },
+          },
+        },
+      },
+      paths: {
+        '/items': { $ref: '#/components/pathItems/ItemsPath' },
+      },
+    };
+    const parsed = parseOpenApiSpec({ namespace: 'items', spec: openApiWithExternalUnusedRefs });
+    expect(parsed.tools).toHaveLength(1);
+    expect(parsed.tools[0]!.name).toBe('items.createItem');
+    expect((parsed.tools[0]!.inputSchema as any).properties.org.type).toBe('string');
+    expect((parsed.tools[0]!.inputSchema as any).properties.body.properties.name.type).toBe('string');
+
+    // 3. executeHttpTool catches CRLF in forward_headers and rejects '.' / '..' path params
+    const ssrf = {
+      allowlistOrigins: [],
+      domainAllowlist: [],
+      domainDenylist: [],
+      lookup: async () => ['93.184.216.34'],
+    };
+    const fetchSpy = vi.fn();
+
+    const crlfRes = await executeHttpTool({
+      tool: manifestTool,
+      args: { id: 'ord_1', includeItems: true },
+      authConfig: { type: 'forward_headers', allowedHeaders: ['X-Auth'] },
+      upstreamAuth: { orders: { headers: { 'X-Auth': 'val\r\nX-Evil: injected' } } },
+      ssrf,
+      fetchFn: fetchSpy,
+    });
+    expect(crlfRes.ok).toBe(false);
+    expect(crlfRes.errorCode).toBe('invalid_args');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    for (const badSegment of ['.', '..']) {
+      const travRes = await executeHttpTool({
+        tool: manifestTool,
+        args: { id: badSegment, includeItems: true },
+        authConfig: { type: 'none' },
+        ssrf,
+        fetchFn: fetchSpy,
+      });
+      expect(travRes.ok).toBe(false);
+      expect(travRes.errorCode).toBe('invalid_args');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

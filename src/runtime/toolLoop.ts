@@ -116,6 +116,7 @@ export interface AgentTurnInput {
   store: AimianStore;
   appId: string;
   sessionId: string | null;
+  assistantId?: string;
   externalUserId: string;
   chatProvider: ChatProvider;
   model?: string;
@@ -136,6 +137,7 @@ export interface ContinueFromSnapshotInput {
   store: AimianStore;
   appId: string;
   sessionId: string | null;
+  assistantId?: string;
   externalUserId: string;
   approval: ApprovalDoc;
   toolResultContent: string;
@@ -335,6 +337,7 @@ interface LoopRunParams {
   store: AimianStore;
   appId: string;
   sessionId: string | null;
+  assistantId?: string;
   externalUserId: string;
   chatProvider: ChatProvider;
   model?: string;
@@ -574,6 +577,7 @@ async function runBoundedLoop(params: LoopRunParams): Promise<AgentTurnResult> {
         id: `apr_${crypto.randomUUID()}`,
         appId,
         sessionId,
+        ...(params.assistantId !== undefined ? { assistantId: params.assistantId } : {}),
         externalUserId,
         status: 'pending',
         toolName: tc.name,
@@ -741,6 +745,7 @@ export async function runAgentTurn(opts: AgentTurnInput): Promise<AgentTurnResul
     store: opts.store,
     appId: opts.appId,
     sessionId: opts.sessionId,
+    assistantId: opts.assistantId,
     externalUserId: opts.externalUserId,
     chatProvider: opts.chatProvider,
     model: opts.model,
@@ -790,6 +795,7 @@ export async function continueFromSnapshot(
     store: opts.store,
     appId: opts.appId,
     sessionId: opts.sessionId,
+    assistantId: opts.assistantId ?? approval.assistantId,
     externalUserId: opts.externalUserId,
     chatProvider: opts.chatProvider,
     model: opts.model,
