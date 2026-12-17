@@ -7,6 +7,7 @@ import type {
   ApprovalDoc,
   ApprovalStatus,
   AssistantDoc,
+  SkillDoc,
   AssistantUpdatePatch,
   AuditLogDoc,
   ListMessagesOptions,
@@ -72,6 +73,7 @@ export class MongoAimianStore implements AimianStore {
   private readonly apiSpecs: Collection<McpApiSpecDoc>;
   private readonly mcpServers: Collection<McpServerDoc>;
   private readonly toolPolicies: Collection<McpToolPolicyDoc>;
+  private readonly skills: Collection<SkillDoc>;
   private readonly assistants: Collection<AssistantDoc>;
   private readonly sessions: Collection<SessionDoc>;
   private readonly messages: Collection<MessageDoc>;
@@ -86,6 +88,7 @@ export class MongoAimianStore implements AimianStore {
     this.apiSpecs = db.collection<McpApiSpecDoc>('mcp_api_specs');
     this.mcpServers = db.collection<McpServerDoc>('mcp_servers');
     this.toolPolicies = db.collection<McpToolPolicyDoc>('mcp_tool_policies');
+    this.skills = db.collection<SkillDoc>('skills');
     this.assistants = db.collection<AssistantDoc>('assistants');
     this.sessions = db.collection<SessionDoc>('sessions');
     this.messages = db.collection<MessageDoc>('messages');
@@ -116,6 +119,8 @@ export class MongoAimianStore implements AimianStore {
       this.toolPolicies.createIndex({ id: 1 }, { unique: true }),
       this.toolPolicies.createIndex({ ownerAppId: 1, toolName: 1 }, { unique: true }),
 
+      this.skills.createIndex({ id: 1 }, { unique: true }),
+      this.skills.createIndex({ appId: 1 }),
       this.assistants.createIndex({ id: 1 }, { unique: true }),
       this.assistants.createIndex({ appId: 1 }),
       this.assistants.createIndex({ chatProviderId: 1 }),
@@ -313,6 +318,28 @@ export class MongoAimianStore implements AimianStore {
   async deleteToolPolicy(ownerAppId: string | null, toolName: string): Promise<boolean> {
     const res = await this.toolPolicies.deleteOne({ ownerAppId, toolName });
     return res.deletedCount > 0;
+  }
+
+  async listSkills(appId?: string, ids?: string[]) {
+    return this.skills.find({
+      ...(appId === undefined ? {} : { appId }),
+      ...(ids ? { id: { $in: ids } } : {}),
+    }, { projection: NO_MONGO_ID }).sort({ createdAt: 1 }).toArray();
+  }
+
+  async createSkill(doc: SkillDoc) {
+    await this.skills.insertOne({ ...doc });
+  }
+
+  async replaceSkill(id: string, skill: import('../runtime/skills.js').Skill) {
+    return this.skills.findOneAndUpdate({ id, appId: skill.appId }, {
+      $set: { ...skill, updatedAt: new Date() },
+      ...(!skill.output ? { $unset: { output: '' as const } } : {}),
+    }, { projection: NO_MONGO_ID, returnDocument: 'after' });
+  }
+
+  async deleteSkill(id: string) {
+    return (await this.skills.deleteOne({ id })).deletedCount === 1;
   }
 
   // --- assistants ---

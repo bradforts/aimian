@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   Plus,
@@ -18,6 +20,7 @@ import {
   ApiError,
   createApiKey,
   deleteApiKey,
+  revealApiKey,
   listApiKeys,
   listAssistants,
   listMcpTools,
@@ -81,6 +84,36 @@ export function ApiKeysPage() {
   const [filterAppId, setFilterAppId] = useState<string>('');
 
   const [newlyCreatedKey, setNewlyCreatedKey] = useState<CreatedApiKey | null>(null);
+  const [allowReveal, setAllowReveal] = useState(false);
+  const [replacement, setReplacement] = useState<ApiKeyItem | null>(null);
+  const [visible, setVisible] = useState(false);
+  const [revealed, setRevealed] = useState<{ id: string; key: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!visible && !revealed) return;
+    const hide = () => { setVisible(false); setRevealed(null); };
+    const timer = window.setTimeout(hide, 30000);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', hide);
+    };
+  }, [visible, revealed]);
+
+  async function showKey(item: ApiKeyItem) {
+    setVisible(false);
+    setRevealed(null);
+    setBusy(true);
+    try {
+      const key = newlyCreatedKey?.id === item.id ? newlyCreatedKey.key : (await revealApiKey(item.id)).key;
+      if (!document.hidden) setRevealed({ id: item.id, key });
+    } catch {
+      toast.error('เปิดดูคีย์ไม่ได้ กรุณารีเฟรชแล้วลองอีกครั้ง');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const [copiedKey, setCopiedKey] = useState(false);
   const [copiedCurl, setCopiedCurl] = useState(false);
 
@@ -152,7 +185,27 @@ export function ApiKeysPage() {
     return apiKeys.filter((k) => k.appId === filterAppId);
   }, [apiKeys, filterAppId]);
 
+  function openReplacement(item: ApiKeyItem) {
+    setReplacement(item);
+    setAllowReveal(false);
+    setRevealed(null);
+    setVisible(false);
+    setKnownNamespaces(prev => [...new Set([...prev, ...item.allowedNamespaces.filter(ns => ns !== '*')])]);
+    setForm({
+      name: item.name + ' (ใหม่)', appId: item.appId, scopes: [...item.scopes],
+      allowAllNamespaces: item.allowedNamespaces.includes('*'),
+      selectedNamespaces: item.allowedNamespaces.filter(ns => ns !== '*'),
+      customNamespace: '', rateLimitPerMin: item.rateLimitPerMin?.toString() ?? '',
+    });
+    setFormError(null);
+    setModalOpen(true);
+  }
+
   function openCreateModal() {
+    setReplacement(null);
+    setAllowReveal(false);
+    setVisible(false);
+    setRevealed(null);
     setForm(buildInitialForm());
     setFormError(null);
     setModalOpen(true);
@@ -255,6 +308,7 @@ export function ApiKeysPage() {
     setSubmitting(true);
     try {
       const created = await createApiKey({
+        allowReveal: allowReveal && !form.scopes.includes('admin'),
         name,
         appId,
         scopes: form.scopes,
@@ -263,6 +317,9 @@ export function ApiKeysPage() {
         active: true,
       });
 
+      setVisible(false);
+      setRevealed(null);
+      setFilterAppId('');
       setNewlyCreatedKey(created);
       setCopiedKey(false);
       setCopiedCurl(false);
@@ -280,6 +337,7 @@ export function ApiKeysPage() {
     if (!revokeTarget) return;
     setRevoking(true);
     try {
+      setRevealed(null);
       await deleteApiKey(revokeTarget.id);
       toast.success(`ยกเลิกคีย์ "${revokeTarget.name}" เรียบร้อยแล้ว`);
       if (newlyCreatedKey?.id === revokeTarget.id) {
@@ -352,7 +410,7 @@ export function ApiKeysPage() {
                 </div>
                 <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg bg-amber-100/80 px-2.5 py-1 text-xs font-semibold text-amber-900">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-700" />
-                  <span>คีย์นี้จะแสดงเพียงครั้งเดียว กรุณาคัดลอกเก็บไว้ตอนนี้</span>
+                  <span>{newlyCreatedKey.canReveal ? 'เปิดดูได้อีกครั้งจากรายการคีย์ด้านล่าง' : 'คัดลอกเก็บไว้ก่อนปิดหน้านี้หรือสร้างคีย์ถัดไป เพราะจะดูย้อนหลังไม่ได้'}</span>
                 </div>
               </div>
             </div>
@@ -370,8 +428,12 @@ export function ApiKeysPage() {
           {/* Plaintext Key Box */}
           <div className="mt-4 flex flex-col gap-2 rounded-xl border border-emerald-200 bg-white p-3.5 sm:flex-row sm:items-center sm:justify-between">
             <code className="break-all font-mono text-sm font-semibold text-slate-900 select-all">
-              {newlyCreatedKey.key}
+              {visible ? newlyCreatedKey.key : newlyCreatedKey.keyPrefix + '••••••••'}
             </code>
+            <button type="button" className="shrink-0 text-sm text-indigo-700"
+              onClick={() => { setRevealed(null); setVisible(!visible); }}>
+              {visible ? 'ซ่อนคีย์' : 'ดูคีย์'}
+            </button>
             <button
               type="button"
               onClick={() => void handleCopyText(newlyCreatedKey.key, 'key')}
@@ -399,7 +461,7 @@ export function ApiKeysPage() {
               </button>
             </div>
             <pre className="mt-2.5 overflow-x-auto font-mono text-xs leading-relaxed text-emerald-300">
-              {buildCurlExample(newlyCreatedKey)}
+              {buildCurlExample(visible ? newlyCreatedKey : { ...newlyCreatedKey, key: '<API_KEY>' })}
             </pre>
           </div>
         </section>
@@ -492,7 +554,7 @@ export function ApiKeysPage() {
                   <th className="px-4 py-3.5">กลุ่ม API ที่อนุญาต</th>
                   <th className="px-4 py-3.5">Rate Limit</th>
                   <th className="px-4 py-3.5">สถานะ</th>
-                  <th className="px-6 py-3.5 text-right">จัดการ</th>
+                  <th className="min-w-44 px-6 py-3.5 text-right">จัดการ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -508,6 +570,17 @@ export function ApiKeysPage() {
                           สร้างเมื่อ {formatDateTime(item.createdAt)}
                         </span>
                       </div>
+                      {!item.canReveal && newlyCreatedKey?.id !== item.id && (
+                        <p className="mt-1 text-xs text-slate-500">เก็บเฉพาะแฮช ดูคีย์เดิมไม่ได้</p>
+                      )}
+                      {revealed?.id === item.id && (
+                        <div className="mt-2 max-w-xs rounded-lg bg-indigo-50 p-3">
+                          <code className="block select-all break-all text-xs">{revealed.key}</code>
+                          <button type="button" onClick={() => void handleCopyText(revealed.key, 'key')}
+                            className="mt-2 text-xs font-semibold text-indigo-700">คัดลอกคีย์</button>
+                          <span className="ml-2 text-xs text-slate-500">ซ่อนใน 30 วินาที</span>
+                        </div>
+                      )}
                     </td>
 
                     <td className="px-4 py-4">
@@ -575,6 +648,19 @@ export function ApiKeysPage() {
                     </td>
 
                     <td className="px-6 py-4 text-right">
+                      <div className="flex flex-wrap justify-end gap-2">
+                      {item.active && (item.canReveal || newlyCreatedKey?.id === item.id) && (
+                        <button type="button" disabled={busy} onClick={() => revealed?.id === item.id ? setRevealed(null) : void showKey(item)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 px-3 py-1.5 text-xs font-semibold text-indigo-700">
+                          {revealed?.id === item.id ? <><EyeOff size={15} /> ซ่อน</> : <><Eye size={15} /> ดูคีย์</>}
+                        </button>
+                      )}
+                      {item.active && (
+                        <button type="button" onClick={() => openReplacement(item)}
+                          className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                          สร้างทดแทน
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => setRevokeTarget(item)}
@@ -583,6 +669,7 @@ export function ApiKeysPage() {
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>ยกเลิกคีย์</span>
                       </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -608,10 +695,10 @@ export function ApiKeysPage() {
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
                 <h3 id="create-apikey-title" className="text-base font-bold text-slate-900">
-                  สร้าง API Key ใหม่
+                  {replacement ? 'สร้างคีย์ทดแทน' : 'สร้าง API Key ใหม่'}
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  กำหนดชื่อ สิทธิ์ และขอบเขตแอปพลิเคชันที่อนุญาตให้ใช้งานคีย์นี้
+                  {replacement ? 'คีย์เดิมยังใช้ได้ เปลี่ยนคีย์ในแอปและทดสอบก่อนยกเลิกคีย์เดิม' : 'กำหนดชื่อ สิทธิ์ และขอบเขตแอปพลิเคชันที่อนุญาตให้ใช้งานคีย์นี้'}
                 </p>
               </div>
               <button
@@ -833,6 +920,18 @@ export function ApiKeysPage() {
                   className="mt-1.5 w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm text-slate-900 focus:border-indigo-500 focus:outline-none"
                 />
               </div>
+
+              {form.scopes.includes('admin') ? (
+                <p className="text-sm text-amber-800">คีย์ Admin ดูได้ครั้งเดียวเมื่อสร้างเท่านั้น</p>
+              ) : (
+                <label className="flex items-start gap-3 rounded-xl bg-indigo-50 p-4 text-sm text-indigo-950">
+                  <input type="checkbox" checked={allowReveal} disabled={submitting}
+                    onChange={e => setAllowReveal(e.target.checked)} className="mt-1" />
+                  <span>อนุญาตให้ผู้ดูแลดูคีย์ Runtime ย้อนหลัง
+                    <span className="mt-1 block text-xs leading-relaxed">เก็บสำเนาเข้ารหัสใน Aimian หากไม่เลือกจะดูได้เฉพาะตอนสร้าง</span>
+                  </span>
+                </label>
+              )}
 
               <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
                 <button

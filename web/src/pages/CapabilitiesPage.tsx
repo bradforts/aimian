@@ -1,8 +1,13 @@
 import {
   AlertCircle,
+  ChevronRight,
+  CircleCheck,
+  ShieldCheck,
+  Ban,
   Code2,
   FileCode2,
   Loader2,
+  Pencil,
   Plug,
   Plus,
   RefreshCw,
@@ -25,11 +30,12 @@ import {
   listMcpServers,
   listMcpTools,
   refreshMcpServer,
+  updateApiSpec,
   updateToolPolicy,
   type ApiSpecItem,
   type AuthConfig,
   type AuthConfigType,
-  type CreateApiSpecInput,
+  type UpdateApiSpecInput,
   type EffectiveToolItem,
   type ManifestEndpoint,
   type McpServerItem,
@@ -87,6 +93,13 @@ const AUTH_OPTIONS: Array<{ value: AuthConfigType; label: string; hint: string }
     hint: 'คัดลอกเฉพาะ Header ที่ระบุชื่อไว้จากคำขอ runtime ส่งต่อไปยังปลายทาง',
   },
 ];
+
+const toolPolicies = {
+  all: { label: 'ทั้งหมด', Icon: Wrench, color: 'bg-indigo-50 text-indigo-700 border-indigo-200' },
+  auto: { label: 'ทำอัตโนมัติ', Icon: CircleCheck, color: 'bg-emerald-50 text-emerald-800 border-emerald-200' },
+  confirm: { label: 'ขอยืนยันก่อน', Icon: ShieldCheck, color: 'bg-amber-50 text-amber-900 border-amber-200' },
+  deny: { label: 'ปิดใช้งาน', Icon: Ban, color: 'bg-rose-50 text-rose-800 border-rose-200' },
+};
 
 const POLICY_SELECT_OPTIONS: Array<{ value: ToolPolicy; label: string }> = [
   { value: 'auto', label: '🟢 ทำอัตโนมัติ (auto)' },
@@ -358,6 +371,7 @@ export function CapabilitiesPage() {
   const [updatingToolName, setUpdatingToolName] = useState<string | null>(null);
 
   // Tab 2 modal: Register API -> MCP
+  const [editingApi, setEditingApi] = useState<ApiSpecItem | null>(null);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [apiMode, setApiMode] = useState<ApiSpecMode>('manifest');
   const [apiNamespace, setApiNamespace] = useState('');
@@ -428,10 +442,12 @@ export function CapabilitiesPage() {
     return Array.from(new Set(tools.map((t) => t.namespace))).sort((a, b) => a.localeCompare(b));
   }, [tools]);
 
-  const filteredTools = useMemo(() => {
+  const [methodFilter, setMethodFilter] = useState('all');
+  const methods = Array.from(new Set(tools.map(t => t.httpBinding?.method.toUpperCase()).filter((m): m is string => !!m))).sort();
+  const matchingTools = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return tools.filter((tool) => {
-      if (policyFilter !== 'all' && tool.policy !== policyFilter) return false;
+      if (methodFilter !== 'all' && tool.httpBinding?.method.toUpperCase() !== methodFilter) return false;
       if (namespaceFilter !== 'all' && tool.namespace !== namespaceFilter) return false;
       if (!q) return true;
       return (
@@ -441,7 +457,18 @@ export function CapabilitiesPage() {
         tool.tags.some((tag) => tag.toLowerCase().includes(q))
       );
     });
-  }, [tools, searchQuery, policyFilter, namespaceFilter]);
+  }, [tools, searchQuery, methodFilter, namespaceFilter]);
+
+  const counts = { all: matchingTools.length, auto: 0, confirm: 0, deny: 0 };
+  for (const tool of matchingTools) counts[tool.policy]++;
+  const filteredTools = matchingTools.filter(t => policyFilter === 'all' || t.policy === policyFilter);
+  const hasFilters = searchQuery || [namespaceFilter, methodFilter, policyFilter].some(v => v !== 'all');
+  function clearToolFilters() {
+    setSearchQuery('');
+    setNamespaceFilter('all');
+    setMethodFilter('all');
+    setPolicyFilter('all');
+  }
 
   async function handlePolicyChange(tool: EffectiveToolItem, nextPolicy: ToolPolicy) {
     if (tool.policy === nextPolicy) return;
@@ -465,7 +492,25 @@ export function CapabilitiesPage() {
     }
   }
 
+  function editApi(api: ApiSpecItem) {
+    setEditingApi(api);
+    setApiNamespace(api.namespace);
+    setApiMode(api.format);
+    setApiBaseUrlOverride(api.baseUrl);
+    setOpenApiText(typeof api.spec === 'string' ? api.spec : JSON.stringify(api.spec, null, 2));
+    setApiAuth({
+      type: api.authConfig.type,
+      headerName: api.authConfig.headerName ?? '',
+      scheme: api.authConfig.scheme ?? '',
+      allowedHeadersText: api.authConfig.allowedHeaders?.join(', ') ?? '',
+      serviceSecret: '',
+    });
+    setApiFormError(null);
+    setApiModalOpen(true);
+  }
+
   function openApiModal() {
+    setEditingApi(null);
     setApiMode('manifest');
     setApiNamespace('');
     setApiBaseUrl('');
@@ -501,15 +546,41 @@ export function CapabilitiesPage() {
       return;
     }
 
-    if (apiAuth.type === 'service_secret' && !apiAuth.serviceSecret.trim()) {
+    if (apiAuth.type === 'service_secret' && !apiAuth.serviceSecret.trim() && !editingApi?.hasSecret) {
       setApiFormError('กรุณาระบุ Service Secret เมื่อเลือกโหมด service_secret');
       return;
     }
 
     const { authConfig, serviceSecret } = buildAuthPayload(apiAuth);
-    let payload: CreateApiSpecInput;
+    let payload: UpdateApiSpecInput;
 
-    if (apiMode === 'manifest') {
+    if (editingApi) {
+      const url = apiBaseUrlOverride.trim();
+      if (!isValidHttpUrl(url)) {
+        setApiFormError('กรุณาระบุ Base URL ที่ขึ้นต้นด้วย http:// หรือ https://');
+        return;
+      }
+      payload = { authConfig, ...(serviceSecret ? { serviceSecret } : {}) };
+      if (ns !== editingApi.namespace) payload.namespace = ns;
+      if (url !== editingApi.baseUrl) payload.baseUrlOverride = url;
+      const original = typeof editingApi.spec === 'string' ? editingApi.spec : JSON.stringify(editingApi.spec, null, 2);
+      if (openApiText !== original) {
+        if (!openApiText.trim()) {
+          setApiFormError('กรุณาระบุสเปก API');
+          return;
+        }
+        if (editingApi.format === 'manifest') {
+          try {
+            const manifest = JSON.parse(openApiText);
+            if (!Array.isArray(manifest?.endpoints) || !manifest.endpoints.length) throw new Error();
+            payload.spec = manifest;
+          } catch {
+            setApiFormError('กรุณาระบุ JSON ที่มีรายการ endpoints อย่างน้อย 1 รายการ');
+            return;
+          }
+        } else payload.spec = openApiText;
+      }
+    } else if (apiMode === 'manifest') {
       const baseUrl = apiBaseUrl.trim();
       if (!baseUrl || !isValidHttpUrl(baseUrl)) {
         setApiFormError('กรุณาระบุ Base URL ที่ถูกต้อง (ขึ้นต้นด้วย http:// หรือ https://)');
@@ -562,11 +633,13 @@ export function CapabilitiesPage() {
 
     setSubmittingApi(true);
     try {
-      const created = await createApiSpec(payload);
+      const created = editingApi
+        ? await updateApiSpec(editingApi.id, payload)
+        : await createApiSpec({ ...payload, namespace: ns, format: apiMode });
       setApiModalOpen(false);
       toast.success(
-        'ลงทะเบียน API เป็น MCP เรียบร้อยแล้ว',
-        `สร้างเครื่องมือ ${created.tools.length} รายการใน "${created.namespace}"`,
+        editingApi ? 'แก้ไข API เรียบร้อยแล้ว' : 'ลงทะเบียน API เป็น MCP เรียบร้อยแล้ว',
+        `เครื่องมือ ${created.tools.length} รายการใน "${created.namespace}"`,
       );
       await loadAll(true);
     } catch (err) {
@@ -772,53 +845,50 @@ export function CapabilitiesPage() {
       {/* Tab 1: All Effective MCP Tools */}
       {activeTab === 'tools' ? (
         <section className="space-y-4">
-          <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:flex-row lg:items-center lg:justify-between">
-            <div className="relative flex-1">
-              <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="ค้นหาชื่อเครื่องมือ, namespace หรือคำอธิบาย..."
-                className="w-full rounded-xl border border-slate-200 bg-slate-50/60 py-2 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
-              />
+          <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-slate-900">สิทธิ์การใช้เครื่องมือ</h3>
+              <div className="flex items-center gap-3 text-sm text-slate-600">
+                <span aria-live="polite">แสดง {filteredTools.length} จาก {tools.length} รายการ</span>
+                {hasFilters && (
+                  <button type="button" onClick={clearToolFilters} className="font-semibold text-indigo-700 hover:underline">
+                    ล้างตัวกรอง
+                  </button>
+                )}
+              </div>
             </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {(
-                [
-                  { id: 'all', label: 'ทั้งหมด' },
-                  { id: 'auto', label: '🟢 ทำอัตโนมัติ' },
-                  { id: 'confirm', label: '🟡 ขอยืนยัน' },
-                  { id: 'deny', label: '🔴 ปิดใช้งาน' },
-                ] as const
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  onClick={() => setPolicyFilter(pill.id)}
-                  className={`rounded-full border px-3 py-1 text-xs font-semibold transition-colors ${
-                    policyFilter === pill.id
-                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                      : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  {pill.label}
-                </button>
-              ))}
-
-              <select
-                value={namespaceFilter}
-                onChange={(e) => setNamespaceFilter(e.target.value)}
-                aria-label="กรองตาม Namespace"
-                className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-indigo-500 focus:outline-none"
-              >
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
+              {(Object.keys(toolPolicies) as PolicyFilter[]).map(key => {
+                const { label, Icon, color } = toolPolicies[key];
+                return (
+                  <button key={key} type="button" aria-pressed={policyFilter === key}
+                    onClick={() => setPolicyFilter(key)}
+                    className={`flex items-center gap-2 rounded-xl border p-3 text-left transition hover:border-indigo-400 focus-visible:ring-2 focus-visible:ring-indigo-500 ${policyFilter === key ? 'border-indigo-500 bg-indigo-50 ring-1 ring-indigo-500' : 'border-slate-200 bg-white'}`}>
+                    <span className={`hidden rounded-lg p-2 lg:inline-flex ${color}`}><Icon className="h-5 w-5" /></span>
+                    <span className="flex flex-1 flex-wrap items-center justify-between gap-1">
+                      <span className="text-sm font-medium text-slate-700">{label}</span>
+                      <span className="text-xl font-bold tabular-nums text-slate-900">{counts[key]}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:flex">
+              <div className="relative col-span-2 min-w-0 flex-1">
+                <Search className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                <input type="search" aria-label="ค้นหาเครื่องมือ" value={searchQuery}
+                  onChange={e => setSearchQuery(e.target.value)} placeholder="ค้นหาชื่อ คำอธิบาย หรือรหัสเครื่องมือ"
+                  className="h-10 w-full rounded-lg border border-slate-200 bg-slate-50 pl-9 pr-3 text-sm focus:bg-white focus:ring-2 focus:ring-indigo-500" />
+              </div>
+              <select aria-label="กรองตาม Namespace" value={namespaceFilter} onChange={e => setNamespaceFilter(e.target.value)}
+                className="h-10 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700 sm:max-w-[30%]">
                 <option value="all">ทุก Namespace</option>
-                {uniqueNamespaces.map((ns) => (
-                  <option key={ns} value={ns}>
-                    {ns}
-                  </option>
-                ))}
+                {uniqueNamespaces.map(ns => <option key={ns} value={ns}>{ns}</option>)}
+              </select>
+              <select aria-label="กรองตาม HTTP Method" value={methodFilter} onChange={e => setMethodFilter(e.target.value)}
+                className="h-10 min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-700">
+                <option value="all">ทุก Method</option>
+                {methods.map(method => <option key={method}>{method}</option>)}
               </select>
             </div>
           </div>
@@ -855,61 +925,47 @@ export function CapabilitiesPage() {
             </div>
           ) : (
             <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="hidden grid-cols-[minmax(0,1fr)_10rem_12rem] gap-4 border-b border-slate-200 bg-slate-50 px-5 py-3 text-sm font-semibold text-slate-600 md:grid">
+                <span>เครื่องมือ <span className="ml-2 text-xs font-normal">กดชื่อเพื่อดูรายละเอียด</span></span>
+                <span>แหล่งที่มา</span>
+                <span>สิทธิ์การใช้งาน</span>
+              </div>
               <div className="divide-y divide-slate-100">
-                {filteredTools.map((tool) => {
-                  const isUpdating = updatingToolName === tool.name;
+                {filteredTools.map(tool => {
+                  const method = tool.httpBinding?.method.toUpperCase();
+                  const source = tool.sourceType === 'api' ? 'API' : tool.sourceType === 'mcp_server' ? 'MCP' : 'META';
+                  const { color, Icon } = toolPolicies[tool.policy];
+                  const title = tool.description.split(' — ')[0].trim() || tool.name;
                   return (
-                    <div
-                      key={tool.name}
-                      className="flex flex-col gap-3 p-4 transition-colors hover:bg-slate-50/70 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono text-sm font-bold text-slate-900">{tool.name}</span>
-                          <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
-                            {tool.namespace}
+                    <div key={tool.name} className="grid grid-cols-2 items-start gap-3 px-4 py-4 hover:bg-slate-50 md:grid-cols-[minmax(0,1fr)_10rem_12rem] md:gap-4 md:px-5">
+                      <details className="group col-span-2 min-w-0 md:col-span-1">
+                        <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg focus-visible:ring-2 focus-visible:ring-indigo-500 [&::-webkit-details-marker]:hidden">
+                          <ChevronRight className="h-4 w-4 shrink-0 text-slate-500 transition-transform group-open:rotate-90" />
+                          <span className="min-w-0 [overflow-wrap:anywhere]">
+                            <span className="block text-[15px] font-semibold leading-6 text-slate-900 group-hover:text-indigo-700">{title}</span>
+                            {title !== tool.name && <code className="block text-xs leading-5 text-slate-500">{tool.name}</code>}
                           </span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 text-[11px] font-semibold ${
-                              tool.sourceType === 'api'
-                                ? 'border-sky-200 bg-sky-50 text-sky-700'
-                                : tool.sourceType === 'mcp_server'
-                                  ? 'border-violet-200 bg-violet-50 text-violet-700'
-                                  : 'border-slate-200 bg-slate-100 text-slate-600'
-                            }`}
-                          >
-                            {tool.sourceType === 'api'
-                              ? 'API'
-                              : tool.sourceType === 'mcp_server'
-                                ? 'MCP'
-                                : 'META'}
-                          </span>
-                          {tool.httpBinding?.method ? (
-                            <span className="rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-600">
-                              {tool.httpBinding.method.toUpperCase()}
-                            </span>
-                          ) : null}
+                        </summary>
+                        <div className="ml-6 mt-3 space-y-2 rounded-xl bg-slate-100 p-3 text-sm leading-relaxed text-slate-700 [overflow-wrap:anywhere]">
+                          <p>{tool.description || 'ไม่มีคำอธิบาย'}</p>
+                          <p>Namespace · <code>{tool.namespace}</code></p>
+                          {tool.tags.length > 0 && <p>แท็ก · {tool.tags.join(', ')}</p>}
                         </div>
-                        <p className="text-xs leading-relaxed text-slate-500">
-                          {tool.description || 'ไม่มีคำอธิบาย'}
-                        </p>
+                      </details>
+                      <div className="flex min-h-10 flex-wrap items-center gap-2 text-xs font-medium text-slate-600">
+                        <span>{source}</span>
+                        {method && <code className={`rounded-md px-2 py-1 font-bold ${method === 'GET' ? 'bg-sky-50 text-sky-800' : 'bg-violet-50 text-violet-800'}`}>{method}</code>}
                       </div>
-
-                      <div className="flex shrink-0 items-center gap-2">
-                        {isUpdating ? (
-                          <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
-                        ) : null}
-                        <select
-                          aria-label={`สิทธิ์ของ ${tool.name}`}
-                          value={tool.policy}
-                          disabled={isUpdating}
-                          onChange={(e) => void handlePolicyChange(tool, e.target.value as ToolPolicy)}
-                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 shadow-sm focus:border-indigo-500 focus:outline-none disabled:opacity-60"
-                        >
-                          {POLICY_SELECT_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
+                      <div className={`relative flex h-10 items-center rounded-xl border ${color}`}>
+                        {updatingToolName === tool.name
+                          ? <Loader2 className="pointer-events-none absolute left-3 h-4 w-4 animate-spin" />
+                          : <Icon className="pointer-events-none absolute left-3 hidden h-4 w-4 sm:block" />}
+                        <select aria-label={`สิทธิ์ของ ${tool.name}`} value={tool.policy}
+                          disabled={updatingToolName !== null}
+                          onChange={e => void handlePolicyChange(tool, e.target.value as ToolPolicy)}
+                          className="h-full w-full min-w-0 rounded-xl bg-transparent pl-2 text-sm font-semibold focus-visible:ring-2 focus-visible:ring-indigo-500 disabled:opacity-60 sm:pl-9">
+                          {POLICY_SELECT_OPTIONS.map(opt => (
+                            <option key={opt.value} value={opt.value} className="bg-white text-slate-900">{toolPolicies[opt.value].label}</option>
                           ))}
                         </select>
                       </div>
@@ -987,7 +1043,16 @@ export function CapabilitiesPage() {
                     </dl>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-end border-t border-slate-100 pt-3">
+                  <div className="mt-4 flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => editApi(api)}
+                      aria-label={`แก้ไข ${api.namespace}`}
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      <Pencil className="h-3.5 w-3.5" />
+                      แก้ไข
+                    </button>
                     <button
                       type="button"
                       onClick={() =>
@@ -1133,10 +1198,10 @@ export function CapabilitiesPage() {
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
                 <h3 id="api-modal-title" className="text-base font-bold text-slate-900">
-                  ลงทะเบียน API เป็น MCP
+                  {editingApi ? `แก้ไข API · ${editingApi.namespace}` : 'ลงทะเบียน API เป็น MCP'}
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  เลือกกรอกทีละ Endpoint แบบง่าย หรือวางสเปก OpenAPI (YAML / JSON)
+                  {editingApi ? 'แก้ไขการเชื่อมต่อและสเปกของรายการเดิม' : 'เลือกกรอกทีละ Endpoint แบบง่าย หรือวางสเปก OpenAPI (YAML / JSON)'}
                 </p>
               </div>
               <button
@@ -1151,7 +1216,7 @@ export function CapabilitiesPage() {
 
             <form onSubmit={handleSubmitApiSpec} className="flex-1 overflow-y-auto px-6 py-5" noValidate>
               <div className="space-y-4">
-                {/* Mode Toggle */}
+                {!editingApi && (
                 <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-1">
                   <button
                     type="button"
@@ -1179,6 +1244,10 @@ export function CapabilitiesPage() {
                   </button>
                 </div>
 
+                )}
+                {editingApi?.hasSecret && apiAuth.type === 'service_secret' && (
+                  <p className="text-sm text-slate-600">เว้นช่อง Service Secret ว่างเพื่อใช้ค่าเดิม</p>
+                )}
                 {apiFormError ? (
                   <div
                     role="alert"
@@ -1205,7 +1274,7 @@ export function CapabilitiesPage() {
                     />
                   </div>
 
-                  {apiMode === 'manifest' ? (
+                  {!editingApi && apiMode === 'manifest' ? (
                     <div>
                       <label htmlFor="api-base-url" className="block text-sm font-medium text-slate-700">
                         Base URL
@@ -1223,7 +1292,7 @@ export function CapabilitiesPage() {
                   ) : (
                     <div>
                       <label htmlFor="api-base-override" className="block text-sm font-medium text-slate-700">
-                        Base URL Override (ไม่บังคับ)
+                        {editingApi ? 'Base URL' : 'Base URL Override (ไม่บังคับ)'}
                       </label>
                       <input
                         id="api-base-override"
@@ -1245,7 +1314,7 @@ export function CapabilitiesPage() {
                   disabled={submittingApi}
                 />
 
-                {apiMode === 'manifest' ? (
+                {!editingApi && apiMode === 'manifest' ? (
                   <div className="space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-sm font-semibold text-slate-800">
@@ -1384,8 +1453,9 @@ export function CapabilitiesPage() {
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <label htmlFor="openapi-spec" className="text-sm font-medium text-slate-700">
-                        สเปก OpenAPI (YAML หรือ JSON)
+                        {apiMode === 'manifest' ? 'Manifest (JSON)' : 'สเปก OpenAPI (YAML หรือ JSON)'}
                       </label>
+                      {!editingApi && (
                       <button
                         type="button"
                         onClick={fillOpenApiSample}
@@ -1394,6 +1464,7 @@ export function CapabilitiesPage() {
                         <Sparkles className="h-3.5 w-3.5" />
                         <span>ใส่ตัวอย่าง OpenAPI</span>
                       </button>
+                      )}
                     </div>
                     <textarea
                       id="openapi-spec"
@@ -1428,7 +1499,7 @@ export function CapabilitiesPage() {
                       <span>กำลังแปลงและบันทึก...</span>
                     </>
                   ) : (
-                    <span>บันทึกและสร้าง MCP Tools</span>
+                    <span>{editingApi ? 'บันทึกการแก้ไข' : 'บันทึกและสร้าง MCP Tools'}</span>
                   )}
                 </button>
               </div>

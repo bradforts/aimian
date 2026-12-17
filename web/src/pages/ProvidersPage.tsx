@@ -10,6 +10,7 @@ import {
   RefreshCw,
   Sparkles,
   Star,
+  Pencil,
   Trash2,
   Wifi,
   X,
@@ -196,6 +197,7 @@ interface AddProviderFormState {
   stripChinese: boolean;
   noTemperature: boolean;
   noJsonMode: boolean;
+  geminiThoughtSignature: boolean;
   fallbackChatProviderId: string;
 }
 
@@ -212,6 +214,7 @@ function buildFormFromPreset(preset: ProviderPreset, chatProviders: ProviderItem
     stripChinese: Boolean(preset.options.stripChinese),
     noTemperature: Boolean(preset.options.noTemperature),
     noJsonMode: Boolean(preset.options.noJsonMode),
+    geminiThoughtSignature: true,
     fallbackChatProviderId: chatProviders[0]?.id ?? '',
   };
 }
@@ -234,6 +237,29 @@ function isValidHttpUrl(value: string): boolean {
   }
 }
 
+function SignatureSetting({ enabled, disabled, onChange }: {
+  enabled: boolean;
+  disabled: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <label className="mt-3 block rounded-xl border border-indigo-100 bg-indigo-50/60 p-3">
+      <span className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-sm font-semibold text-slate-800">Thought Signature</span>
+        <select aria-label="Gemini Thought Signature" value={enabled ? 'auto' : 'off'}
+          disabled={disabled} onChange={e => onChange(e.target.value === 'auto')}
+          className="rounded-lg border border-indigo-200 bg-white px-2 py-2 text-sm text-indigo-800 disabled:opacity-50">
+          <option value="auto">อัตโนมัติ (แนะนำ)</option>
+          <option value="off">ปิด</option>
+        </select>
+      </span>
+      <span className="mt-2 block text-xs leading-relaxed text-slate-600">
+        {enabled ? 'ส่งลายเซ็นที่ Gemini ให้มากลับไปพร้อมผลการเรียกเครื่องมือ' : 'การปิดอาจทำให้ Gemini ปฏิเสธคำขอหลังใช้เครื่องมือ'}
+      </span>
+    </label>
+  );
+}
+
 export function ProvidersPage() {
   const toast = useToast();
   const [providers, setProviders] = useState<ProviderItem[]>([]);
@@ -244,6 +270,7 @@ export function ProvidersPage() {
   const [testStates, setTestStates] = useState<Record<string, TestState>>({});
   const [updatingDefaultId, setUpdatingDefaultId] = useState<string | null>(null);
 
+  const [editing, setEditing] = useState<ProviderItem | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [showApiKey, setShowApiKey] = useState(false);
   const [submittingAdd, setSubmittingAdd] = useState(false);
@@ -286,6 +313,7 @@ export function ProvidersPage() {
     (presetId = 'deepseek') => {
       const preset =
         PROVIDER_PRESETS.find((item) => item.id === presetId) ?? PROVIDER_PRESETS[0];
+      setEditing(null);
       setForm(buildFormFromPreset(preset, chatProviders));
       setShowApiKey(false);
       setFormError(null);
@@ -313,6 +341,29 @@ export function ProvidersPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [addModalOpen, deleteDialog, submittingAdd]);
+
+  function openEditModal(provider: ProviderItem) {
+    const options = provider.options ?? {};
+    setEditing(provider);
+    setForm({
+      presetId: '',
+      name: provider.name,
+      role: provider.role,
+      adapter: provider.adapter,
+      baseUrl: provider.baseUrl,
+      defaultModel: provider.defaultModel,
+      apiKey: '',
+      isDefault: provider.isDefault,
+      stripChinese: !!options.stripChinese,
+      noTemperature: !!options.noTemperature,
+      noJsonMode: !!options.noJsonMode,
+      geminiThoughtSignature: options.geminiThoughtSignature !== false,
+      fallbackChatProviderId: options.fallbackChatProviderId ?? '',
+    });
+    setFormError(null);
+    setShowApiKey(false);
+    setAddModalOpen(true);
+  }
 
   function handleSelectPreset(preset: ProviderPreset) {
     setFormError(null);
@@ -362,13 +413,21 @@ export function ProvidersPage() {
       return;
     }
 
-    const options: ProviderOptions = {};
+    if (editing?.hasApiKey && !isFallback && !form.apiKey.trim() && trimmedBaseUrl !== editing.baseUrl &&
+        (!isValidHttpUrl(editing.baseUrl) || !trimmedBaseUrl ||
+          new URL(trimmedBaseUrl).origin !== new URL(editing.baseUrl).origin)) {
+      setFormError('เมื่อเปลี่ยนเซิร์ฟเวอร์ กรุณากรอก API Key สำหรับปลายทางใหม่');
+      return;
+    }
+
+    const options: ProviderOptions = { ...editing?.options };
     if (isFallback) {
       options.fallbackChatProviderId = form.fallbackChatProviderId;
     } else if (form.role === 'chat') {
-      if (form.stripChinese) options.stripChinese = true;
-      if (form.noTemperature) options.noTemperature = true;
-      if (form.noJsonMode) options.noJsonMode = true;
+      if (form.stripChinese || options.stripChinese) options.stripChinese = form.stripChinese;
+      if (form.noTemperature || options.noTemperature) options.noTemperature = form.noTemperature;
+      if (form.adapter === 'gemini') options.geminiThoughtSignature = form.geminiThoughtSignature;
+      if (form.noJsonMode || options.noJsonMode) options.noJsonMode = form.noJsonMode;
     }
 
     const payload: CreateProviderInput = {
@@ -384,6 +443,25 @@ export function ProvidersPage() {
 
     setSubmittingAdd(true);
     try {
+      if (editing) {
+        const updated = await updateProvider(editing.id, {
+          name: payload.name,
+          defaultModel: payload.defaultModel,
+          ...(!isFallback ? { baseUrl: payload.baseUrl } : {}),
+          ...(payload.apiKey ? { apiKey: payload.apiKey } : {}),
+          options,
+        });
+        setProviders(prev => prev.map(item => item.id === updated.id ? updated : item));
+        setTestStates(prev => {
+          const next = { ...prev };
+          delete next[updated.id];
+          return next;
+        });
+        setAddModalOpen(false);
+        setEditing(null);
+        toast.success('บันทึกการแก้ไขแล้ว', updated.name);
+        return;
+      }
       const created = await createProvider(payload);
       setProviders((prev) => [...prev, created]);
       setAddModalOpen(false);
@@ -425,6 +503,22 @@ export function ProvidersPage() {
           errorMessage: message,
         },
       }));
+    }
+  }
+
+  const [savingSignature, setSavingSignature] = useState<string | null>(null);
+  async function saveSignature(provider: ProviderItem, enabled: boolean) {
+    setSavingSignature(provider.id);
+    try {
+      const updated = await updateProvider(provider.id, {
+        options: { ...provider.options, geminiThoughtSignature: enabled },
+      });
+      setProviders(prev => prev.map(item => item.id === updated.id ? updated : item));
+      toast.success('บันทึก Thought Signature แล้ว', provider.name);
+    } catch (err) {
+      toast.error('บันทึกไม่สำเร็จ', err instanceof ApiError ? err.message : 'กรุณาลองใหม่อีกครั้ง');
+    } finally {
+      setSavingSignature(null);
     }
   }
 
@@ -573,6 +667,11 @@ export function ProvidersPage() {
             ) : null}
           </div>
 
+          {provider.role === 'chat' && provider.adapter === 'gemini' && (
+            <SignatureSetting enabled={provider.options?.geminiThoughtSignature !== false}
+              disabled={savingSignature !== null} onChange={enabled => void saveSignature(provider, enabled)} />
+          )}
+
           {/* Model & Base URL Details */}
           <dl className="mt-4 space-y-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 text-xs">
             <div className="flex items-center justify-between gap-3">
@@ -666,6 +765,17 @@ export function ProvidersPage() {
             ) : null}
           </div>
 
+          <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label={`แก้ไข ${provider.name}`}
+            onClick={() => openEditModal(provider)}
+            disabled={savingSignature === provider.id || updatingDefaultId === provider.id}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-white px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 disabled:opacity-50"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+            แก้ไข
+          </button>
           <button
             type="button"
             onClick={() =>
@@ -680,6 +790,7 @@ export function ProvidersPage() {
             <Trash2 className="h-3.5 w-3.5" />
             <span>ลบ</span>
           </button>
+          </div>
         </div>
       </article>
     );
@@ -863,10 +974,10 @@ export function ProvidersPage() {
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <div>
                 <h3 id="add-provider-title" className="text-base font-bold text-slate-900">
-                  เพิ่มโมเดล AI ใหม่
+                  {editing ? `แก้ไขโมเดล AI · ${editing.name}` : 'เพิ่มโมเดล AI ใหม่'}
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  เลือก Preset ด้านล่างเพื่อกรอกค่ามาตรฐานให้อัตโนมัติ หรือกำหนดเองได้ทันที
+                  {editing ? 'การแก้ไขมีผลกับผู้ช่วยทุกตัวที่ใช้โมเดลนี้' : 'เลือก Preset ด้านล่างเพื่อกรอกค่ามาตรฐานให้อัตโนมัติ หรือกำหนดเองได้ทันที'}
                 </p>
               </div>
               <button
@@ -883,7 +994,7 @@ export function ProvidersPage() {
             {/* Modal Body */}
             <form onSubmit={handleSubmitAdd} className="flex-1 overflow-y-auto px-6 py-5" noValidate>
               <div className="space-y-5">
-                {/* 1-Click Presets */}
+                {!editing && (
                 <div>
                   <label className="block text-xs font-semibold uppercase tracking-wide text-slate-500">
                     1-Click Presets (คลิกเพื่อกรอกค่าให้อัตโนมัติ)
@@ -924,6 +1035,7 @@ export function ProvidersPage() {
                   </div>
                 </div>
 
+                )}
                 {formError ? (
                   <div
                     role="alert"
@@ -1045,7 +1157,7 @@ export function ProvidersPage() {
                             setForm((prev) => ({ ...prev, apiKey: e.target.value }))
                           }
                           placeholder={
-                            form.presetId === 'ollama'
+                            editing?.hasApiKey ? 'เว้นว่างเพื่อใช้ API Key เดิม' : form.presetId === 'ollama'
                               ? 'เว้นว่างได้สำหรับ Ollama บนเครื่อง'
                               : 'วาง API Key ของผู้ให้บริการ (เช่น sk-...)'
                           }
@@ -1128,6 +1240,7 @@ export function ProvidersPage() {
                 <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
                   <p className="text-xs font-semibold text-slate-700">ตัวเลือกเสริม</p>
 
+                  {!editing && (
                   <label className="flex cursor-pointer items-start gap-2.5 select-none">
                     <input
                       type="checkbox"
@@ -1148,8 +1261,13 @@ export function ProvidersPage() {
                     </div>
                   </label>
 
+                  )}
                   {form.role === 'chat' ? (
                     <>
+                      {form.adapter === 'gemini' && (
+                        <SignatureSetting enabled={form.geminiThoughtSignature} disabled={submittingAdd}
+                          onChange={enabled => setForm(prev => ({ ...prev, geminiThoughtSignature: enabled }))} />
+                      )}
                       <label className="flex cursor-pointer items-start gap-2.5 select-none">
                         <input
                           type="checkbox"
@@ -1238,7 +1356,7 @@ export function ProvidersPage() {
                       <span>กำลังบันทึก...</span>
                     </>
                   ) : (
-                    <span>บันทึกโมเดล AI</span>
+                    <span>{editing ? 'บันทึกการแก้ไข' : 'บันทึกโมเดล AI'}</span>
                   )}
                 </button>
               </div>

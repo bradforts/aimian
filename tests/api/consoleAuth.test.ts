@@ -270,6 +270,25 @@ describe('Admin Email/Password Auth & Console Cookie Session', () => {
         },
       });
 
+      const headers = { cookie: cookieHeader, 'x-aimian-console': '1' };
+      const payload = { appId: 'test', name: 'runtime', scopes: ['runtime'], allowReveal: true };
+      const saved = await app.inject({ method: 'POST', url: '/v1/api-keys', headers, payload });
+      expect(saved.statusCode).toBe(201);
+      expect(saved.json().canReveal).toBe(true);
+      expect(saved.json().encryptedRuntimeKey).toBeUndefined();
+      const url = '/v1/api-keys/' + saved.json().id + '/reveal';
+      const listing = await app.inject({ method: 'GET', url: '/v1/api-keys', headers });
+      expect(listing.body).not.toContain(saved.json().key);
+      expect(listing.body).not.toContain('encryptedRuntimeKey');
+      expect((await app.inject({ method: 'POST', url, headers: { cookie: cookieHeader } })).statusCode).toBe(403);
+      expect((await app.inject({ method: 'POST', url, headers: { ...headers, 'x-aimian-api-key': adminKey } })).statusCode).toBe(403);
+      const reveal = await app.inject({ method: 'POST', url, headers });
+      expect(reveal.headers['cache-control']).toBe('no-store');
+      expect(reveal.json().key).toBe(saved.json().key);
+      const once = await app.inject({ method: 'POST', url: '/v1/api-keys', headers, payload: { ...payload, allowReveal: false } });
+      expect((await app.inject({ method: 'POST', url: '/v1/api-keys/' + once.json().id + '/reveal', headers })).statusCode).toBe(404);
+      expect((await app.inject({ method: 'POST', url: '/v1/api-keys', headers, payload: { ...payload, scopes: ['admin'] } })).statusCode).toBe(403);
+
       // GET /v1/providers works with cookie without X-Aimian-Console header
       const providersRes = await app.inject({
         method: 'GET',

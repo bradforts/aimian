@@ -39,6 +39,7 @@ export interface AuthConfig {
 export interface ProviderOptions {
   noTemperature?: boolean;
   noJsonMode?: boolean;
+  geminiThoughtSignature?: boolean;
   extraBody?: Record<string, unknown>;
   stripChinese?: boolean;
   fallbackChatProviderId?: string;
@@ -86,6 +87,7 @@ export interface ProviderTestResult {
 }
 
 export interface ApiKeyItem {
+  canReveal?: boolean;
   id: string;
   name: string;
   appId: string;
@@ -103,6 +105,7 @@ export interface CreatedApiKey extends ApiKeyItem {
 }
 
 export interface CreateApiKeyInput {
+  allowReveal?: boolean;
   appId: string;
   name: string;
   scopes: ApiKeyScope[];
@@ -279,7 +282,22 @@ export interface AssistantDecisionPolicy {
   injectHintPrompt?: boolean;
 }
 
+export interface SkillInput {
+  appId: string;
+  name: string;
+  description: string;
+  version: string;
+  enabled: boolean;
+  command: string;
+  instructions: string;
+  example: string;
+  output?: Record<string, unknown>;
+}
+export interface SkillItem extends SkillInput { id: string; updatedAt: string; createdAt: string }
+export const listSkills = () => apiFetch<{ skills: SkillItem[] }>('/v1/skills');
+
 export interface AssistantItem {
+  skillIds?: string[];
   id: string;
   appId: string;
   name: string;
@@ -307,6 +325,7 @@ export interface AssistantItem {
 }
 
 export interface CreateAssistantInput {
+  skillIds?: string[];
   appId: string;
   name: string;
   systemPrompt?: string;
@@ -629,6 +648,10 @@ export function listApiKeys(appId?: string): Promise<{ apiKeys: ApiKeyItem[] }> 
 
 export function createApiKey(input: CreateApiKeyInput): Promise<CreatedApiKey> {
   return apiFetch('/v1/api-keys', { method: 'POST', body: input });
+}
+
+export function revealApiKey(id: string): Promise<{ key: string }> {
+  return apiFetch(`/v1/api-keys/${encodeURIComponent(id)}/reveal`, { method: 'POST' });
 }
 
 export function deleteApiKey(id: string): Promise<{ deleted: boolean; id: string }> {

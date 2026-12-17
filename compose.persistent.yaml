@@ -1,0 +1,43 @@
+name: aimian-persistent
+services:
+  mongodb:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:27019:27017"
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: aimian_root
+      MONGO_INITDB_ROOT_PASSWORD: ${AIMIAN_MONGO_ROOT:?Set AIMIAN_MONGO_ROOT}
+      AIMIAN_MONGO_PASSWORD: ${AIMIAN_MONGO_PASSWORD:?Set AIMIAN_MONGO_PASSWORD}
+    volumes:
+      - aimian_db:/data/db
+      - ./init-aimian.mongo.js:/docker-entrypoint-initdb.d/01-aimian.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  aimian:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4001:4000"
+    environment:
+      PORT: "4000"
+      MONGODB_URI: "mongodb://aimian_app:${AIMIAN_MONGO_PASSWORD:?Set AIMIAN_MONGO_PASSWORD}@mongodb:27017/aimian?authSource=aimian"
+      MONGODB_DB: aimian
+      AIMIAN_ENCRYPTION_KEY: ${AIMIAN_ENCRYPTION_KEY:?Set AIMIAN_ENCRYPTION_KEY}
+      AIMIAN_BOOTSTRAP_ADMIN_KEY: ${AIMIAN_BOOTSTRAP_ADMIN_KEY:?Set AIMIAN_BOOTSTRAP_ADMIN_KEY}
+      AIMIAN_CORS_ORIGINS: http://localhost:4001,http://127.0.0.1:4001
+      AIMIAN_OUTBOUND_ALLOWLIST: http://host.docker.internal:3000
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4000/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 8
+volumes:
+  aimian_db:
+    name: aimian_persistent_mongo_data

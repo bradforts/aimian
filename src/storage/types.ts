@@ -50,6 +50,7 @@ export interface ApiKeyDoc {
   name: string;
   appId: string;
   keyHash: string;
+  encryptedRuntimeKey?: string;
   keyPrefix: string;
   scopes: ApiKeyScope[];
   allowedNamespaces: string[];
@@ -64,6 +65,7 @@ export type ProviderRole = 'chat' | 'decision';
 export interface ProviderOptions {
   noTemperature?: boolean;
   noJsonMode?: boolean;
+  geminiThoughtSignature?: boolean;
   extraBody?: Record<string, unknown>;
   stripChinese?: boolean;
   fallbackChatProviderId?: string;
@@ -157,7 +159,14 @@ export interface AssistantDecisionPolicy {
   injectHintPrompt?: boolean;
 }
 
+export type SkillDoc = import('../runtime/skills.js').Skill & {
+  id: string;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
 export interface AssistantDoc {
+  skillIds?: string[];
   id: string;
   appId: string;
   name: string;
@@ -196,6 +205,7 @@ export interface SessionDoc {
 }
 
 export interface StoredToolCall {
+  thoughtSignature?: string;
   id: string;
   name: string;
   arguments: Record<string, unknown>;
@@ -301,6 +311,10 @@ export interface ListMessagesOptions {
 }
 
 export interface AimianStore {
+  listSkills(appId?: string, ids?: string[]): Promise<SkillDoc[]>;
+  createSkill(doc: SkillDoc): Promise<void>;
+  replaceSkill(id: string, skill: import('../runtime/skills.js').Skill): Promise<SkillDoc | null>;
+  deleteSkill(id: string): Promise<boolean>;
   ensureIndexes(): Promise<void>;
 
   // api_keys

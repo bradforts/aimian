@@ -21,7 +21,7 @@ import {
 
 type GeminiPart =
   | { text: string }
-  | { functionCall: { name: string; args: Record<string, unknown> } }
+  | { thoughtSignature?: string; functionCall: { name: string; args: Record<string, unknown> } }
   | { functionResponse: { name: string; response: Record<string, unknown> } };
 
 interface GeminiContent {
@@ -41,7 +41,7 @@ function formatToolResponsePayload(text: string): Record<string, unknown> {
   }
 }
 
-function toGeminiContents(messages: ChatMessage[]): {
+function toGeminiContents(messages: ChatMessage[], sendSignatures: boolean): {
   systemInstruction?: { parts: Array<{ text: string }> };
   contents: GeminiContent[];
 } {
@@ -89,6 +89,7 @@ function toGeminiContents(messages: ChatMessage[]): {
       }
       for (const tc of msg.toolCalls ?? []) {
         parts.push({
+          ...(sendSignatures && tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
           functionCall: {
             name: tc.name,
             args: tc.arguments ?? {},
@@ -113,7 +114,7 @@ function toGeminiContents(messages: ChatMessage[]): {
 }
 
 function buildGeminiBody(cfg: ChatAdapterConfig, request: ChatRequest): Record<string, unknown> {
-  const { systemInstruction, contents } = toGeminiContents(request.messages);
+  const { systemInstruction, contents } = toGeminiContents(request.messages, cfg.options?.geminiThoughtSignature !== false);
 
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: request.maxTokens,
@@ -155,6 +156,7 @@ interface GeminiCandidatePayload {
     parts?: Array<{
       text?: string;
       thought?: boolean;
+      thoughtSignature?: string;
       functionCall?: {
         id?: string;
         name?: string;
@@ -176,6 +178,7 @@ interface GeminiResponsePayload {
 function mapGeminiFunctionCall(
   fc: { id?: string; name?: string; args?: Record<string, unknown> } | undefined,
   fallbackIndex: number,
+  thoughtSignature?: string,
 ): ToolCall | null {
   if (!fc?.name) {
     return null;
@@ -183,6 +186,7 @@ function mapGeminiFunctionCall(
   return {
     id: fc.id ?? `gem_tc_${fallbackIndex}`,
     name: fc.name,
+    ...(thoughtSignature ? { thoughtSignature } : {}),
     arguments: fc.args && typeof fc.args === 'object' ? fc.args : {},
   };
 }
@@ -248,7 +252,7 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
         if (typeof part.text === 'string' && !part.thought) {
           textParts.push(cleanText(part.text));
         }
-        const toolCall = mapGeminiFunctionCall(part.functionCall, toolCalls.length);
+        const toolCall = mapGeminiFunctionCall(part.functionCall, toolCalls.length, cfg.options?.geminiThoughtSignature === false ? undefined : part.thoughtSignature);
         if (toolCall) {
           toolCalls.push(toolCall);
         }
@@ -307,7 +311,7 @@ export function createGeminiChatProvider(cfg: ChatAdapterConfig): ChatProvider {
                 yield { type: 'text_delta', text };
               }
             }
-            const toolCall = mapGeminiFunctionCall(part.functionCall, toolCalls.length);
+            const toolCall = mapGeminiFunctionCall(part.functionCall, toolCalls.length, cfg.options?.geminiThoughtSignature === false ? undefined : part.thoughtSignature);
             if (toolCall) {
               toolCalls.push(toolCall);
               yield { type: 'tool_call', toolCall };

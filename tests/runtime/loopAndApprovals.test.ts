@@ -57,7 +57,7 @@ describe('Session Memory, ToolLoop & ApprovalService', () => {
       .mockResolvedValueOnce({
         content: '',
         toolCalls: [
-          { id: 'tc1', name: 'taskflow.list', arguments: {} },
+          { id: 'tc1', name: 'taskflow.list', arguments: {}, thoughtSignature: 'approval-sig' },
           {
             id: 'tc2',
             name: 'taskflow.create',
@@ -177,6 +177,8 @@ describe('Session Memory, ToolLoop & ApprovalService', () => {
       'tool',
       'assistant',
     ]);
+    expect(resumed.newMessages[0].toolCalls?.[0].thoughtSignature).toBe('approval-sig');
+    expect(complete.mock.calls[1][0].messages.find((m: { role: string }) => m.role === 'assistant').toolCalls[0].thoughtSignature).toBe('approval-sig');
     expect(resumed.newMessages[1].toolCallId).toBe('tc1');
     expect(resumed.newMessages[2].toolCallId).toBe('tc2');
   });

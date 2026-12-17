@@ -15,6 +15,7 @@ import {
   type ConsoleUser,
 } from './lib/api';
 import { ApiKeysPage } from './pages/ApiKeysPage';
+import { SkillsPage } from './pages/SkillsPage';
 import { AssistantsPage } from './pages/AssistantsPage';
 import { CapabilitiesPage } from './pages/CapabilitiesPage';
 import { LoginPage } from './pages/LoginPage';
@@ -149,6 +150,8 @@ function ConsoleShell() {
         <ProvidersPage />
       ) : activeTab === 'capabilities' ? (
         <CapabilitiesPage />
+      ) : activeTab === 'skills' ? (
+        <SkillsPage />
       ) : activeTab === 'assistants' ? (
         <AssistantsPage onOpenPlayground={handleOpenPlayground} />
       ) : activeTab === 'playground' ? (

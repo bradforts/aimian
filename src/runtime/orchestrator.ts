@@ -1,3 +1,4 @@
+import { activeSkills, linkedSkills, skillPrompt } from './skills.js';
 import crypto from 'node:crypto';
 import type {
   AimianStore,
@@ -798,8 +799,9 @@ export class AgentOrchestrator {
 
       const executeTool = this.createTurnToolExecutor(catalog, metaBundle?.execute);
 
+      const skills = activeSkills(await linkedSkills(this.store, appId, assistant.skillIds), params.userText);
       const turnMessages = this.assembleTurnMessages({
-        systemPrompt: assistant.systemPrompt,
+        systemPrompt: [assistant.systemPrompt, ...skills.map(skillPrompt)].filter(Boolean).join('\n\n'),
         historyMessages,
         contextText: formatContextText(params.context),
         decisionHintPrompt: preGate.hintPrompt,
@@ -1566,6 +1568,7 @@ export class AgentOrchestrator {
             toolCalls: msg.toolCalls.map((tc) => ({
               id: tc.id,
               name: tc.name,
+              ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
               arguments: tc.arguments ?? {},
             })),
           }

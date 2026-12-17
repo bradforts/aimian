@@ -3,6 +3,7 @@ import type { ContentBlock, ProviderOptions } from '../storage/types.js';
 export type { ContentBlock, ProviderOptions };
 
 export interface ToolCall {
+  thoughtSignature?: string;
   id: string;
   name: string;
   arguments: Record<string, unknown>;

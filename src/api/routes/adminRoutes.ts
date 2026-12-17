@@ -1,3 +1,5 @@
+import { registerSkillRoutes } from './skillRoutes.js';
+import { linkedSkills, skillIds } from '../../runtime/skills.js';
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
@@ -8,7 +10,7 @@ import { resolveEffectiveToolsForApp } from '../../mcp/router.js';
 import type { ManifestEndpoint } from '../../mcp/types.js';
 import type { ProviderRegistry } from '../../providers/registry.js';
 import { BadRequestError, ConflictError, NotFoundError, AimianError } from '../../runtime/toolLoop.js';
-import { decryptSecret, encryptSecret, generateApiKey } from '../../security/crypto.js';
+import { decryptSecret, encryptSecret, generateApiKey, hashApiKey } from '../../security/crypto.js';
 import { redactSecrets } from '../../security/redact.js';
 import { assertOutboundUrlAllowed, type SsrfOptions } from '../../security/ssrf.js';
 import type {
@@ -44,6 +46,7 @@ const authConfigSchema = z.object({
 });
 
 const createApiKeySchema = z.object({
+  allowReveal: z.boolean().optional().default(false),
   appId: z.string().trim().min(1),
   name: z.string().trim().min(1),
   scopes: z.array(z.enum(['admin', 'runtime'])).min(1),
@@ -148,6 +151,7 @@ const memoryConfigSchema = z.object({
 });
 
 const createAssistantSchema = z.object({
+  skillIds: skillIds.optional(),
   appId: z.string().trim().min(1),
   name: z.string().trim().min(1),
   systemPrompt: z.string().default(''),
@@ -164,6 +168,7 @@ const createAssistantSchema = z.object({
 
 const updateAssistantSchema = z
   .object({
+    skillIds: skillIds.optional(),
     appId: z.string().trim().min(1).optional(),
     name: z.string().trim().min(1).optional(),
     systemPrompt: z.string().optional(),
@@ -252,9 +257,9 @@ const updateToolPolicySchema = z.object({
   descriptionOverride: z.string().optional(),
 });
 
-function sanitizeApiKey(doc: ApiKeyDoc): Omit<ApiKeyDoc, 'keyHash'> {
-  const { keyHash: _omit, ...rest } = doc;
-  return rest;
+function sanitizeApiKey(doc: ApiKeyDoc) {
+  const { keyHash: _omit, encryptedRuntimeKey, ...rest } = doc;
+  return { ...rest, canReveal: !!encryptedRuntimeKey && doc.active && !doc.scopes.includes('admin') };
 }
 
 function sanitizeProvider(doc: ProviderDoc) {
@@ -491,11 +496,16 @@ export async function registerAdminRoutes(
   const { config, store, registry, mcpHub, ssrf } = deps;
 
   app.addHook('preValidation', requireScope('admin'));
+  registerSkillRoutes(app, deps);
 
   // --- Group 0: API Keys ---
 
   app.post('/v1/api-keys', async (req, reply) => {
     const body = createApiKeySchema.parse(req.body);
+    if (body.allowReveal && (body.scopes.includes('admin') || req.headers['x-aimian-api-key'] !== undefined)) {
+      return reply.code(403).send({ error: 'console_runtime_only' });
+    }
+    reply.header('Cache-Control', 'no-store');
     const generated = generateApiKey();
     const now = new Date();
 
@@ -504,6 +514,7 @@ export async function registerAdminRoutes(
       name: body.name,
       appId: body.appId,
       keyHash: generated.hash,
+      ...(body.allowReveal ? { encryptedRuntimeKey: encryptSecret(generated.plaintext, config.encryptionKey) } : {}),
       keyPrefix: generated.prefix,
       scopes: body.scopes,
       allowedNamespaces: body.allowedNamespaces,
@@ -524,6 +535,22 @@ export async function registerAdminRoutes(
     const query = listApiKeysQuerySchema.parse(req.query);
     const keys = await store.listApiKeys(query.appId);
     return { apiKeys: keys.map(sanitizeApiKey) };
+  });
+
+  // Admin scope is required above. Only a signed-in console session may reveal a key.
+  app.post('/v1/api-keys/:id/reveal', async (req, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    if (req.headers['x-aimian-api-key'] !== undefined || req.headers['x-aimian-console'] !== '1') {
+      return reply.code(403).send({ error: 'console_only' });
+    }
+    const { id } = req.params as { id: string };
+    const doc = (await store.listApiKeys()).find(item => item.id === id);
+    if (!doc?.active || !doc.encryptedRuntimeKey || doc.scopes.includes('admin')) {
+      return reply.code(404).send({ error: 'key_not_recoverable' });
+    }
+    const key = decryptSecret(doc.encryptedRuntimeKey, config.encryptionKey);
+    if (hashApiKey(key) !== doc.keyHash) return reply.code(409).send({ error: 'key_mismatch' });
+    return { key };
   });
 
   app.delete('/v1/api-keys/:id', async (req) => {
@@ -764,7 +791,9 @@ export async function registerAdminRoutes(
     );
 
     const now = new Date();
+    await linkedSkills(store, body.appId, body.skillIds);
     const doc: AssistantDoc = {
+      ...(body.skillIds ? { skillIds: body.skillIds } : {}),
       id: `ast_${crypto.randomUUID()}`,
       appId: body.appId,
       name: body.name,
@@ -831,6 +860,7 @@ export async function registerAdminRoutes(
       );
     }
 
+    await linkedSkills(store, nextAppId, body.skillIds ?? existing.skillIds);
     const updated = await store.updateAssistant(id, {
       ...body,
       updatedAt: new Date(),

@@ -1,4 +1,5 @@
 import {
+  Blocks,
   Bot,
   Brain,
   KeyRound,
@@ -18,6 +19,7 @@ export type ConsoleTabId =
   | 'overview'
   | 'providers'
   | 'capabilities'
+  | 'skills'
   | 'assistants'
   | 'playground'
   | 'api-keys';
@@ -51,6 +53,13 @@ export const CONSOLE_NAV_TABS: NavTabDefinition[] = [
     label: 'API → MCP',
     description: 'แปลง REST API เป็นเครื่องมือ MCP เชื่อมต่อเซิร์ฟเวอร์ภายนอก และตั้งสิทธิ์รายเส้น',
     icon: Plug,
+  },
+  {
+    id: 'skills',
+    path: '/skills',
+    label: 'Skills',
+    description: 'สร้างความสามารถ ทดลอง และนำไปใช้กับผู้ช่วยในแอปเดียวกัน',
+    icon: Blocks,
   },
   {
     id: 'assistants',

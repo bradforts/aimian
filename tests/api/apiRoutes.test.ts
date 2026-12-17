@@ -74,6 +74,13 @@ async function startMockServers(): Promise<MockServers> {
     const body = await readJsonBody(req);
     const messages = (body.messages ?? []) as Array<{ role: string; content?: string | null }>;
     const lastMsg = messages[messages.length - 1];
+    if (typeof lastMsg?.content === 'string' && lastMsg.content.endsWith('skill-echo')) {
+      const match = messages.some(m => m.role === 'system' && m.content?.includes('SKILL_MARKER'));
+      const topics = [body.tools ? 'unexpected tools' : match ? 'matched' : 'unlinked'];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: JSON.stringify({topics}) }, finish_reason: 'stop' }] }));
+      return;
+    }
     chatCallIndex += 1;
 
     // Provider test ping
@@ -1588,4 +1595,57 @@ describe('Aimian HTTP API routes', () => {
     await app.inject({ method: 'DELETE', url: `/v1/assistants/${astSsrfId}`, headers: { 'x-aimian-api-key': adminKey } });
     await app.inject({ method: 'DELETE', url: `/v1/providers/prv_runtime_ssrf_chat?force=true`, headers: { 'x-aimian-api-key': adminKey } });
   });
+  it('isolates skills, tests drafts without tools, and applies enabled commands to linked assistants only', async () => {
+    const headers = { 'x-aimian-api-key': adminKey };
+    const post = (url: string, payload: Record<string, unknown>) =>
+      app.inject({ method: 'POST', url, headers, payload });
+    const skill = { appId: 'skills-test', name: 'จับประเด็น', command: '/plan', instructions: 'SKILL_MARKER', enabled: true };
+    const provider = await post('/v1/providers', {
+      name: 'Test Skills', role: 'chat', adapter: 'openai-compat', ownerAppId: skill.appId,
+      baseUrl: mocks.chatOrigin + '/v1', defaultModel: 'skill-test', apiKey: 'fake',
+    });
+    const providerId = provider.json().id;
+    expect(provider.statusCode).toBe(201);
+    const key = (await post('/v1/api-keys', { appId: skill.appId, name: 'skills test', scopes: ['runtime'] })).json().key;
+    const runtime = { 'x-aimian-api-key': key };
+    expect((await app.inject({ method: 'GET', url: '/v1/skills', headers: runtime })).statusCode).toBe(403);
+    expect((await post('/v1/skills/validate', { ...skill, output: { type:'array' } })).statusCode).toBe(400);
+    const output = { type: 'object', required: ['topics'], properties: { topics: { type: 'array', items: { type: 'string' } } } };
+    const test = { providerId, skill: { ...skill, output }, input: 'skill-echo' };
+    expect((await post('/v1/skills/test', { ...test, skill: { ...skill, appId: 'other' } })).statusCode).toBe(400);
+    const trial = await post('/v1/skills/test', test);
+    expect(trial.json().error).toBeNull();
+    expect(JSON.parse(trial.json().content)).toEqual({ topics: ['matched'] });
+    expect((await post('/v1/skills/test', { ...test, input: 'invalid' })).json().error).toBeTruthy();
+    expect(await store.listSkills(skill.appId)).toHaveLength(0);
+    const created = await post('/v1/skills', { ...skill, output });
+    expect(created.statusCode).toBe(201);
+    const id = created.json().id;
+    const path = '/v1/skills/' + id;
+    const update = (payload: typeof skill) => app.inject({ method: 'PUT', url: path, headers, payload });
+    expect((await update({ ...skill, appId: 'other' })).statusCode).toBe(404);
+    const other = (await post('/v1/skills', { ...skill, appId: 'other' })).json();
+    const assistant = { name: 'Skill bot', appId: skill.appId, chatProviderId: providerId, systemPrompt: 'BASE' };
+    expect((await post('/v1/assistants', { ...assistant, skillIds: [other.id] })).statusCode).toBe(400);
+    const saved = await post('/v1/assistants', { ...assistant, skillIds: [id] });
+    expect(saved.statusCode).toBe(201);
+    const astPath = '/v1/assistants/' + saved.json().id;
+    const run = async (input: string) => (await app.inject({
+      method: 'POST', url: astPath + '/run', headers: runtime, payload: { input, externalUserId: 'tester' },
+    })).json().content;
+    expect(await run('/plan skill-echo')).toContain('matched');
+    expect(await run('/planner skill-echo')).toContain('unlinked');
+    const session = await app.inject({ method:'POST', url:'/v1/sessions', headers:runtime,
+      payload: { assistantId:saved.json().id, externalUserId:'tester' } });
+    const message = await app.inject({ method:'POST', url:'/v1/sessions/' + session.json().sessionId + '/messages',
+      headers: runtime, payload: { message:'/plan skill-echo' } });
+    expect(message.json().content).toContain('matched');
+    expect((await update({ ...skill, enabled: false })).json().output).toBeUndefined();
+    expect(await run('/plan skill-echo')).toContain('unlinked');
+    const remove = () => app.inject({ method: 'DELETE', url: path, headers });
+    expect((await remove()).statusCode).toBe(409);
+    await app.inject({ method: 'PATCH', url: astPath, headers, payload: { skillIds: [] } });
+    expect((await remove()).statusCode).toBe(200);
+  });
+
 });

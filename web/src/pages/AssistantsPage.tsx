@@ -1,3 +1,4 @@
+import { PromptEditor } from './PromptEditor';
 import {
   AlertCircle,
   ArrowRight,
@@ -22,6 +23,8 @@ import {
   createAssistant,
   deleteAssistant,
   listAssistants,
+  listSkills,
+  type SkillItem,
   listMcpTools,
   listProviders,
   updateAssistant,
@@ -38,6 +41,7 @@ interface AssistantsPageProps {
 }
 
 interface AssistantFormState {
+  skillIds: string[];
   name: string;
   appId: string;
   chatProviderId: string;
@@ -75,6 +79,7 @@ function buildInitialForm(
     return {
       name: '',
       appId: '',
+      skillIds: [],
       chatProviderId: defaultChat?.id ?? '',
       modelOverride: '',
       decisionProviderId: '',
@@ -95,6 +100,7 @@ function buildInitialForm(
   return {
     name: assistant.name,
     appId: assistant.appId,
+    skillIds: assistant.skillIds ?? [],
     chatProviderId: assistant.chatProviderId,
     modelOverride: assistant.modelOverride ?? '',
     decisionProviderId: assistant.decisionProviderId ?? '',
@@ -168,6 +174,8 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
+  const [promptOpen, setPromptOpen] = useState(false);
+  const [skills, setSkills] = useState<SkillItem[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [editingAssistant, setEditingAssistant] = useState<AssistantItem | null>(null);
   const [form, setForm] = useState<AssistantFormState>(() => buildInitialForm([]));
@@ -196,13 +204,16 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
     else setLoading(true);
     setLoadError(null);
 
-    const [astRes, prvRes, toolsRes] = await Promise.allSettled([
+    const [astRes, prvRes, toolsRes, skillRes] = await Promise.allSettled([
       listAssistants(),
       listProviders(),
       listMcpTools(),
+      listSkills(),
     ]);
 
     const errors: string[] = [];
+    if (skillRes.status === 'fulfilled') setSkills(skillRes.value.skills);
+    else errors.push('โหลด Skills ไม่สำเร็จ');
     if (astRes.status === 'fulfilled') setAssistants(astRes.value.assistants);
     else errors.push(astRes.reason instanceof ApiError ? astRes.reason.message : 'โหลดรายการผู้ช่วยไม่สำเร็จ');
 
@@ -221,7 +232,7 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
   }, [loadAll]);
 
   useEffect(() => {
-    if (!modalOpen && !deleteTarget) return;
+    if (promptOpen || (!modalOpen && !deleteTarget)) return;
     function onKeyDown(event: KeyboardEvent) {
       if (event.key !== 'Escape') return;
       if (deleteTarget && !deleting) setDeleteTarget(null);
@@ -229,7 +240,7 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalOpen, deleteTarget, submitting, deleting]);
+  }, [promptOpen, modalOpen, deleteTarget, submitting, deleting]);
 
   const chatProviders = useMemo(() => providers.filter((p) => p.role === 'chat'), [providers]);
   const decisionProviders = useMemo(() => providers.filter((p) => p.role === 'decision'), [providers]);
@@ -307,6 +318,7 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
       appId,
       chatProviderId: form.chatProviderId,
       systemPrompt: form.systemPrompt,
+      skillIds: form.skillIds,
       allowedNamespaces: form.allowedNamespaces,
     };
 
@@ -628,7 +640,7 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
                       id="ast-appid"
                       type="text"
                       value={form.appId}
-                      onChange={(e) => setForm((prev) => ({ ...prev, appId: e.target.value }))}
+                      onChange={(e) => setForm((prev) => ({ ...prev, appId: e.target.value, skillIds: [] }))}
                       placeholder="เช่น taskflow"
                       disabled={submitting}
                       className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 placeholder:font-sans focus:border-indigo-500 focus:outline-none"
@@ -775,33 +787,36 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
                   </div>
                 </div>
 
-                {/* System Prompt */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <label htmlFor="ast-prompt" className="text-sm font-medium text-slate-700">
-                      คำสั่งระบบ (System Prompt)
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setForm((prev) => ({ ...prev, systemPrompt: DEFAULT_SYSTEM_PROMPT }))
-                      }
-                      className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>ใส่ตัวอย่าง</span>
-                    </button>
-                  </div>
-                  <textarea
-                    id="ast-prompt"
-                    rows={4}
-                    value={form.systemPrompt}
-                    onChange={(e) => setForm((prev) => ({ ...prev, systemPrompt: e.target.value }))}
-                    placeholder="กำหนดบทบาท กติกา และภาษาที่ต้องการให้ผู้ช่วยตอบ..."
-                    disabled={submitting}
-                    className="w-full rounded-xl border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-900 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
+                <fieldset className="space-y-2 rounded-xl border border-slate-200 p-4">
+                  <legend className="px-1 text-sm font-semibold">Skills · เลือกแล้ว {form.skillIds.length}/16</legend>
+                  <p className="text-xs text-slate-500">เลือกตามลำดับที่ต้องการให้ต่อท้ายคำสั่งหลัก การเปลี่ยน App ID จะล้างตัวเลือก</p>
+                  {!skills.some(s => s.appId === form.appId.trim()) && <p className="text-sm">ยังไม่มี Skill สำหรับแอปนี้ สร้างได้ที่เมนู Skills</p>}
+                  {skills.filter(s => s.appId === form.appId.trim()).map(skill => {
+                    const position = form.skillIds.indexOf(skill.id);
+                    return <label key={skill.id} className="flex cursor-pointer items-center gap-3 rounded-lg bg-slate-50 p-3 text-sm">
+                      <input type="checkbox" checked={position >= 0} disabled={submitting || (position < 0 && form.skillIds.length >= 16)}
+                        onChange={() => setForm(prev => ({ ...prev, skillIds: position < 0
+                          ? [...prev.skillIds, skill.id] : prev.skillIds.filter(id => id !== skill.id) }))} />
+                      <span className="min-w-0 flex-1 break-words">{position >= 0 && (position + 1) + '. '}{skill.name}</span>
+                      <span className="text-xs text-indigo-700">{!skill.enabled ? 'ปิดอยู่' : skill.command || 'ทุกข้อความ'}</span>
+                    </label>;
+                  })}
+                </fieldset>
+                <button
+                  id="ast-prompt" type="button" aria-haspopup="dialog" disabled={submitting}
+                  onClick={() => setPromptOpen(true)}
+                  className="block w-full space-y-2 text-left focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  <span className="flex items-center justify-between gap-2 text-sm font-medium text-slate-700">
+                    คำสั่งระบบ (System Prompt)
+                    <span className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700">
+                      <Pencil size={14} /> จัดการคำสั่ง
+                    </span>
+                  </span>
+                  <span className="line-clamp-4 whitespace-pre-wrap rounded-xl border border-slate-200 p-3 text-sm leading-relaxed text-slate-700 hover:border-indigo-400 [overflow-wrap:anywhere]">
+                    {form.systemPrompt || 'คลิกเพื่อเขียนคำสั่งหลักและเพิ่มหัวข้อย่อย'}
+                  </span>
+                </button>
 
                 {/* Collapsible Advanced Decision Guardrail & Skip Rule */}
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70">
@@ -994,6 +1009,16 @@ export function AssistantsPage({ onOpenPlayground }: AssistantsPageProps) {
           </div>
         </div>
       ) : null}
+
+      {modalOpen && promptOpen && (
+        <PromptEditor value={form.systemPrompt} sample={DEFAULT_SYSTEM_PROMPT}
+          onCancel={() => setPromptOpen(false)}
+          onApply={systemPrompt => {
+            setForm(prev => ({ ...prev, systemPrompt }));
+            setPromptOpen(false);
+          }}
+        />
+      )}
 
       {/* Delete Confirmation Modal */}
       {deleteTarget ? (

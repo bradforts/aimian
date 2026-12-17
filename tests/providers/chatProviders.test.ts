@@ -245,13 +245,37 @@ describe('ChatProviders', () => {
     ).rejects.toThrow(/\*\*\*/);
   });
 
+  it.each([undefined, true, false])('Gemini signature round trip with option %s', async enabled => {
+    const fetchFn = vi.fn().mockImplementation(async () => Response.json({
+      candidates: [{ content: { parts: [
+        { functionCall: { name: 'lookup', args: {} }, thoughtSignature: 'opaque-token' },
+        { functionCall: { name: 'other', args: {} } },
+      ] } }],
+    }));
+    const provider = createGeminiChatProvider({
+      apiKey: 'mock', baseUrl: 'https://example.test', defaultModel: 'gemini',
+      options: { geminiThoughtSignature: enabled }, fetchFn,
+    });
+    const params = { maxTokens: 50, timeoutMs: 5000 };
+    const first = await provider.complete({ ...params, messages: [] });
+    const expected = enabled === false ? undefined : 'opaque-token';
+    expect(first.toolCalls?.[0].thoughtSignature).toBe(expected);
+    await provider.complete({ ...params, messages: [{
+      role: 'assistant', content: [], toolCalls: first.toolCalls!.map((call, i) =>
+        i === 0 ? { ...call, thoughtSignature: 'opaque-token' } : call),
+    }] });
+    const parts = JSON.parse(fetchFn.mock.calls[1][1].body).contents[0].parts;
+    expect(parts[0].thoughtSignature).toBe(expected);
+    expect(parts[1]).not.toHaveProperty('thoughtSignature');
+  });
+
   it('gemini adapter maps native generateContent functionCall responses and streams SSE chunks', async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
         new Response(
           JSON.stringify({
-            candidates: [{ content: { parts: [{ functionCall: { name: 'taskflow__list', args: { owner: 'Gavin' } } }] } }],
+            candidates: [{ content: { parts: [{ thoughtSignature: 'sig', functionCall: { name: 'taskflow__list', args: { owner: 'Gavin' } } }] } }],
           }),
           { status: 200 },
         ),
@@ -260,7 +284,7 @@ describe('ChatProviders', () => {
         new Response(
           sseStream([
             'data: {"candidates":[{"content":{"parts":[{"text":"Found it"}]}}]}\n\n',
-            'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"taskflow__done","args":{"ok":true}}}]},"finishReason":"STOP"}]}\n\n',
+            'data: {"candidates":[{"content":{"parts":[{"thoughtSignature":"stream-sig","functionCall":{"name":"taskflow__done","args":{"ok":true}}}]},"finishReason":"STOP"}]}\n\n',
           ]),
           { status: 200 },
         ),
@@ -280,6 +304,7 @@ describe('ChatProviders', () => {
       maxTokens: 512,
       timeoutMs: 5000,
     });
+    expect(res.toolCalls?.[0].thoughtSignature).toBe('sig');
     expect(res.toolCalls?.[0].name).toBe('taskflow__list');
     expect(res.toolCalls?.[0].arguments).toEqual({ owner: 'Gavin' });
     expect(fetchMock.mock.calls[0][0]).toBe(
@@ -298,6 +323,7 @@ describe('ChatProviders', () => {
     );
     expect(chunks.filter((c) => c.type === 'text_delta').map((c) => c.text).join('')).toBe('Found it');
     expect(chunks.filter((c) => c.type === 'tool_call').map((c) => c.toolCall)[0]).toMatchObject({
+      thoughtSignature: 'stream-sig',
       name: 'taskflow__done',
       arguments: { ok: true },
     });

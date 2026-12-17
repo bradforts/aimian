@@ -215,6 +215,7 @@ function toSnapshotMessage(msg: ChatMessage): ApprovalSnapshotMessage {
           toolCalls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             name: tc.name,
+            ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
             arguments: tc.arguments ?? {},
           })),
         }
@@ -233,6 +234,7 @@ function fromSnapshotMessage(msg: ApprovalSnapshotMessage): ChatMessage {
           toolCalls: msg.toolCalls.map((tc) => ({
             id: tc.id,
             name: tc.name,
+            ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
             arguments: tc.arguments ?? {},
           })),
         }
@@ -566,6 +568,7 @@ async function runBoundedLoop(params: LoopRunParams): Promise<AgentTurnResult> {
         remainingToolCalls: remaining.map((c) => ({
           id: c.id,
           name: c.name,
+          ...(c.thoughtSignature ? { thoughtSignature: c.thoughtSignature } : {}),
           arguments: c.arguments ?? {},
         })),
         round,
@@ -667,6 +670,7 @@ async function runBoundedLoop(params: LoopRunParams): Promise<AgentTurnResult> {
     const normalizedCalls: StoredToolCall[] = rawCalls.map((tc, idx) => ({
       id: tc.id || `tc_${round}_${idx}`,
       name: tc.name,
+      ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}),
       arguments: tc.arguments ?? {},
     }));
 
