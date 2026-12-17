@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aimian v1 — แผนการพัฒนาและสถานะการทำงาน</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #12192e;
+      --panel-2: #17203a;
+      --border: #263254;
+      --text: #e8eefc;
+      --muted: #93a4cc;
+      --green: #22c55e;
+      --green-bg: rgba(34, 197, 94, 0.12);
+      --green-border: rgba(34, 197, 94, 0.55);
+      --blue: #38bdf8;
+      --amber: #f59e0b;
+      --progress-bg: rgba(56, 189, 248, 0.12);
+      --progress-border: rgba(56, 189, 248, 0.65);
+      --code-bg: #080d1a;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Segoe UI', 'Noto Sans Thai', system-ui, -apple-system, sans-serif;
+      background: radial-gradient(circle at top right, #162244 0%, var(--bg) 52%);
+      color: var(--text);
+      line-height: 1.6;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+
+    header.hero {
+      background: linear-gradient(135deg, rgba(23, 32, 58, 0.95), rgba(18, 25, 46, 0.95));
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 24px 26px;
+      margin-bottom: 22px;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.35);
+    }
+
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      margin: 0 0 6px;
+      font-size: 1.65rem;
+      letter-spacing: -0.01em;
+    }
+
+    .subtitle {
+      margin: 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      background: rgba(147, 164, 204, 0.12);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .sync-pill.live {
+      background: var(--green-bg);
+      border-color: var(--green-border);
+      color: #86efac;
+    }
+
+    .dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+
+    .pulse {
+      animation: pulse 1.5s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+      margin-top: 20px;
+    }
+
+    .stat-card {
+      background: rgba(11, 16, 32, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+    }
+    .stat-card.done { border-color: var(--green-border); background: var(--green-bg); }
+    .stat-card.in-progress { border-color: var(--progress-border); background: var(--progress-bg); }
+
+    .stat-label {
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+    .stat-value {
+      font-size: 1.5rem;
+      font-weight: 700;
+      margin-top: 2px;
+    }
+    .stat-card.done .stat-value { color: #4ade80; }
+    .stat-card.in-progress .stat-value { color: #7dd3fc; }
+
+    .progress-wrap {
+      margin-top: 18px;
+    }
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.86rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    .progress-bar {
+      width: 100%;
+      height: 12px;
+      background: #090e1c;
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #16a34a, #22c55e, #4ade80);
+      transition: width 0.4s ease;
+    }
+
+    .toolbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .filters {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button.filter-btn {
+      background: var(--panel);
+      color: var(--muted);
+      border: 1px solid var(--border);
+      padding: 7px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      font-size: 0.85rem;
+      transition: all 0.15s ease;
+    }
+    button.filter-btn:hover { border-color: #4a6099; color: var(--text); }
+    button.filter-btn.active {
+      background: #2563eb;
+      border-color: #3b82f6;
+      color: #fff;
+      font-weight: 600;
+    }
+
+    .task-list {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .task-card {
+      background: var(--panel);
+      border: 1.5px solid var(--border);
+      border-radius: 16px;
+      overflow: hidden;
+      transition: border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .task-card.status-in_progress {
+      border-color: var(--progress-border);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 12px 30px rgba(14, 165, 233, 0.14);
+    }
+
+    .task-card.status-done {
+      border-color: var(--green-border);
+      background: linear-gradient(180deg, rgba(34, 197, 94, 0.08), var(--panel) 95px);
+      box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.2);
+    }
+
+    .task-header {
+      padding: 18px 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+
+    .task-title-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .task-num {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 3px 9px;
+      border-radius: 7px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .status-done .task-num {
+      background: var(--green-bg);
+      border-color: var(--green-border);
+      color: #4ade80;
+    }
+    .status-in_progress .task-num {
+      background: var(--progress-bg);
+      border-color: var(--progress-border);
+      color: #7dd3fc;
+    }
+
+    .task-name {
+      font-size: 1.08rem;
+      font-weight: 700;
+      margin: 0;
+    }
+
+    .task-desc {
+      margin: 6px 0 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .badge.pending {
+      background: rgba(148, 163, 184, 0.12);
+      border: 1px solid rgba(148, 163, 184, 0.35);
+      color: #cbd5e1;
+    }
+    .badge.in_progress {
+      background: rgba(56, 189, 248, 0.16);
+      border: 1px solid rgba(56, 189, 248, 0.65);
+      color: #7dd3fc;
+    }
+    .badge.done {
+      background: rgba(34, 197, 94, 0.18);
+      border: 1px solid #22c55e;
+      color: #4ade80;
+    }
+
+    .task-body {
+      padding: 0 20px 18px;
+      display: grid;
+      grid-template-columns: 1fr 1.15fr;
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .task-body { grid-template-columns: 1fr; }
+    }
+
+    .box {
+      background: rgba(8, 13, 26, 0.62);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 13px 15px;
+    }
+    .box-title {
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin-bottom: 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .files-wrap {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .file-chip {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.75rem;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: #17203a;
+      border: 1px solid #2a3960;
+      color: #cbd5e1;
+    }
+
+    ul.steps {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    ul.steps li {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      font-size: 0.87rem;
+      color: #cbd5e1;
+    }
+    ul.steps li.checked {
+      color: #86efac;
+    }
+    .step-icon {
+      flex: 0 0 auto;
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 0.75rem;
+      margin-top: 2px;
+      border: 1px solid #3b4b75;
+      background: #11182c;
+      color: transparent;
+    }
+    li.checked .step-icon {
+      background: #22c55e;
+      border-color: #22c55e;
+      color: #052e16;
+      font-weight: 900;
+    }
+
+    .example-note {
+      font-size: 0.84rem;
+      color: #a5b4fc;
+      margin: 0 0 8px;
+    }
+
+    pre.code-block {
+      margin: 0;
+      padding: 12px;
+      background: var(--code-bg);
+      border: 1px solid #1e2a4a;
+      border-radius: 10px;
+      overflow-x: auto;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.78rem;
+      line-height: 1.5;
+      color: #dbeafe;
+    }
+
+    footer {
+      margin-top: 28px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header class="hero">
+      <div class="hero-top">
+        <div>
+          <h1>Aimian v1 — แผนการพัฒนาและสถานะการทำงาน</h1>
+          <p class="subtitle">ติดตามสถานะจาก <code>docs/superpowers/plans/2026-12-17-aimian-v1.md</code> พร้อมตัวอย่างจริงของแต่ละ Task</p>
+        </div>
+        <div id="syncPill" class="sync-pill">
+          <span class="dot"></span>
+          <span id="syncText">กำลังโหลดสถานะ...</span>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">ทั้งหมด</div>
+          <div class="stat-value" id="statTotal">10</div>
+        </div>
+        <div class="stat-card in-progress">
+          <div class="stat-label">กำลังทำ</div>
+          <div class="stat-value" id="statInProgress">0</div>
+        </div>
+        <div class="stat-card done">
+          <div class="stat-label">เสร็จแล้ว (สีเขียว)</div>
+          <div class="stat-value" id="statDone">0</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">รอดำเนินการ</div>
+          <div class="stat-value" id="statPending">10</div>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="progressLabel">ความคืบหน้ารวม: 0 / 10 Tasks (0 / 51 Steps)</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-bar">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="filters">
+        <button class="filter-btn active" data-filter="all">ทั้งหมด (10)</button>
+        <button class="filter-btn" data-filter="in_progress">กำลังทำ</button>
+        <button class="filter-btn" data-filter="done">เสร็จแล้ว</button>
+        <button class="filter-btn" data-filter="pending">รอดำเนินการ</button>
+      </div>
+      <div style="font-size: 0.82rem; color: var(--muted);" id="lastUpdated"></div>
+    </div>
+
+    <main class="task-list" id="taskList"></main>
+
+    <footer>
+      อัปเดตอัตโนมัติจาก <code>docs/superpowers/plans/2026-12-17-aimian-v1.md</code> • สีเทา = รอดำเนินการ • สีฟ้า = กำลังทำ • สีเขียว = เสร็จแล้ว
+    </footer>
+  </div>
+
+  <script>
+    const TASKS_META = [
+      {
+        id: 1,
+        title: 'Project Bootstrap, Config & Security Primitives',
+        thaiSummary: 'วางโครงโปรเจกต์ TypeScript/Node 22, โหลดค่า env, เข้ารหัส API Key ด้วย AES-256-GCM และสร้างตัวป้องกัน SSRF',
+        files: ['package.json', 'src/config.ts', 'src/security/crypto.ts', 'src/security/ssrf.ts', 'src/security/redact.ts'],
+        defaultSteps: [
+          'Initialize git repo & project tooling',
+          'Write failing security tests (AES-256-GCM, SHA-256, SSRF, Redact)',
+          'Run tests to verify failure',
+          'Implement config, crypto, ssrf, redact',
+          'Run tests to verify pass',
+          'Commit Task 1'
+        ],
+        exampleTitle: 'ตัวอย่างการเข้ารหัส Secret และตรวจ SSRF',
+        exampleNote: 'อนุญาตเว็บภายนอก (HTTPS) และ service ใน allowlist เช่น taskflow:3000 แต่บล็อก IP ภายใน/metadata อัตโนมัติ',
+        exampleCode: `// 1) เข้ารหัส API Key ก่อนลง DB
+encryptSecret("sk-deepseek-real-key", KEY)
+// => "v1:9f3a...:7c1e...:d4b2..." (ไม่เก็บ key ดิบ)
+
+// 2) ตรวจ URL ขาออก (SSRF Guard)
+await assertOutboundUrlAllowed("https://api.github.com/repos", opts) // ✅ ผ่าน
+await assertOutboundUrlAllowed("http://taskflow:3000/api/tasks", opts) // ✅ ผ่าน (อยู่ใน allowlist)
+await assertOutboundUrlAllowed("http://169.254.169.254/latest", opts) // ❌ บล็อก (SSRF)`
+      },
+      {
+        id: 2,
+        title: 'Domain Models & MongoDB Storage Layer',
+        thaiSummary: 'สร้าง Schema 10 Collections ใน MongoDB แยกข้อมูลรายแอป (appId), รองรับคลังกลาง/หลายเจ้า (ownerAppId) และล็อก Approval แบบ Atomic',
+        files: ['src/storage/types.ts', 'src/storage/mongoStore.ts', 'tests/storage/mongoStore.test.ts'],
+        defaultSteps: [
+          'Write failing MongoStore tests (tenancy, unique index, atomic approval)',
+          'Run tests to verify failure',
+          'Implement domain types & MongoAimianStore + ensureIndexes()',
+          'Run tests to verify pass',
+          'Commit Task 2'
+        ],
+        exampleTitle: 'ตัวอย่างข้อมูลใน MongoDB (รองรับทั้งคลังกลางและหลายเจ้า)',
+        exampleNote: 'ownerAppId: null = ใช้ร่วมกันได้ทุกเว็บของคุณ, ownerAppId: "client-b" = แยกเฉพาะเจ้านั้น',
+        exampleCode: `// Collection: mcp_api_specs (compound unique: ownerAppId + namespace)
+{
+  "id": "spec_01",
+  "ownerAppId": null,           // คลังกลาง (1A) หรือใส่ "client-b" เมื่อมีหลายเจ้า
+  "namespace": "taskflow",
+  "baseUrl": "http://taskflow:3000",
+  "authConfig": { "type": "forward_user_token" }
+}
+
+// Atomic Claim กันกดยืนยันซ้ำพร้อมกัน 2 ครั้ง
+store.claimApproval("apr_1", "taskflow", "user_7", now)
+// Request 1 => เปลี่ยน pending -> executing (สำเร็จ)
+// Request 2 => คืน null -> API ตอบ 409 Conflict`
+      },
+      {
+        id: 3,
+        title: 'Pluggable Chat Providers',
+        thaiSummary: 'สร้าง Adapter เชื่อมโมเดลแชตได้ทุกค่าย (OpenAI-compatible, Anthropic Claude, Google Gemini) พร้อม retry อัตโนมัติและกรองอักษรจีน',
+        files: ['src/providers/types.ts', 'src/providers/chat/openaiCompat.ts', 'src/providers/chat/anthropic.ts', 'src/providers/chat/gemini.ts'],
+        defaultSteps: [
+          'Write failing tests for OpenAI-compat, Anthropic, and Gemini adapters',
+          'Run tests to verify failure',
+          'Implement unified ChatProvider interface & 3 adapters',
+          'Run tests to verify pass',
+          'Commit Task 3'
+        ],
+        exampleTitle: 'ตัวอย่างเรียกโมเดลต่างค่ายผ่าน Interface เดียวกัน',
+        exampleNote: 'เพิ่ม DeepSeek, OpenAI, Claude, Gemini, Groq หรือ Ollama ได้โดยโค้ดหลักไม่ต้องแก้',
+        exampleCode: `// โค้ดแกนกลางเรียกแค่ interface เดียว
+const res = await chatProvider.complete({
+  messages: [{ role: "user", content: [{ type: "text", text: "สรุปงานค้างของฉัน" }] }],
+  tools: [/* MCP tools */],
+  maxTokens: 1024,
+  timeoutMs: 20000
+});
+
+// ผลลัพธ์มาตรฐานเหมือนกันทุกค่าย:
+{
+  "content": "",
+  "toolCalls": [{ "id": "tc_1", "name": "taskflow.listTasks", "arguments": { "status": "todo" } }]
+}`
+      },
+      {
+        id: 4,
+        title: 'Decision Providers (Gemini Decision 2 & Fallback) & Provider Registry',
+        thaiSummary: 'สร้าง Decision Layer แยกบทบาทจากโมเดลแชต รองรับ Gemini Decision 2 (/v1beta/decisions) พร้อม Circuit Breaker 60 วิ และตัวสำรองเมื่อไม่มี Gemini',
+        files: ['src/providers/decision/geminiDecision2.ts', 'src/providers/decision/llmFallback.ts', 'src/providers/registry.ts'],
+        defaultSteps: [
+          'Write failing tests for Gemini Decision 2, LLM fallback, and ProviderRegistry',
+          'Run tests to verify failure',
+          'Implement geminiDecision2, llmFallback, and ProviderRegistry',
+          'Run tests to verify pass',
+          'Commit Task 4'
+        ],
+        exampleTitle: 'ตัวอย่าง Request / Response ของ Gemini Decision 2',
+        exampleNote: 'จับคู่ใช้ Gemini Decision 2 คัดกรอง + ใช้ Claude หรือ DeepSeek เป็นโมเดลหลักได้อิสระ',
+        exampleCode: `POST https://generativelanguage.googleapis.com/v1beta/decisions
+{
+  "model": "gemini-decision-2",
+  "input": "ช่วยสร้างงานทำหน้า Login ให้กวิน ส่งพรุ่งนี้",
+  "questions": {
+    "idle": { "type": "noul", "instructions": "เป็นแค่คุยเล่นหรือไม่?" },
+    "intent": { "type": "choice", "instructions": "แยกเจตนา", "criteria": { "read": "ถาม", "write": "สั่งสร้าง/แก้" } }
+  }
+}
+// Response:
+{
+  "answers": {
+    "idle": { "type": "noul", "noul": 0.01 },
+    "intent": { "type": "choice", "choice": "write", "confidence": 0.97 }
+  }
+}`
+      },
+      {
+        id: 5,
+        title: 'API-to-MCP Parser & HTTP Tool Executor',
+        thaiSummary: 'ตัวแปลง OpenAPI 3.x / JSON Manifest ให้กลายเป็น MCP Tools ทันที พร้อมส่งต่อสิทธิ์แยกตาม namespace และกำหนด GET=auto / POST=confirm',
+        files: ['src/mcp/types.ts', 'src/mcp/parser.ts', 'src/mcp/executor.ts'],
+        defaultSteps: [
+          'Write failing tests for OpenAPI/JSON parsing, namespace auth, redirect/SSRF, truncation',
+          'Run tests to verify failure',
+          'Implement parser.ts and executor.ts',
+          'Run tests to verify pass',
+          'Commit Task 5'
+        ],
+        exampleTitle: 'ตัวอย่างส่ง API เข้ามาแล้วแปลงเป็น MCP Tool อัตโนมัติ',
+        exampleNote: 'ส่ง OpenAPI YAML/JSON เข้ามาครั้งเดียว ได้ทั้ง read tool (ทำเลย) และ write tool (หยุดขอยืนยัน)',
+        exampleCode: `// Input: OpenAPI / JSON Manifest ของ TaskFlow
+{ "namespace": "taskflow", "method": "POST", "path": "/api/v1/tasks", "operationId": "createTask" }
+
+// Output: MCP Tool ที่ AI เห็นทันที
+{
+  "name": "taskflow.createTask",
+  "defaultPolicy": "confirm",   // POST/PUT/PATCH/DELETE = หยุดรออนุมัติ
+  "inputSchema": { "type": "object", "required": ["body"], "properties": { "body": { ... } } }
+}
+
+// ตอนยิงจริง ดึงเฉพาะ upstreamAuth["taskflow"] เท่านั้น (ไม่รั่วไป namespace อื่น)`
+      },
+      {
+        id: 6,
+        title: 'External MCP Client Hub, Tool Router & Optional /mcp Server',
+        thaiSummary: 'เชื่อม MCP Server ภายนอก (Streamable HTTP), คัดกรอง Tool อัตโนมัติเมื่อระบบมี >20 APIs และเปิด endpoint /mcp เฉพาะ auto tools',
+        files: ['src/mcp/clients.ts', 'src/mcp/router.ts', 'src/mcp/serverEndpoint.ts'],
+        defaultSteps: [
+          'Write failing tests for >20 tool routing, gated stdio refusal, and auto-only /mcp exposure',
+          'Run tests to verify failure',
+          'Implement ExternalMcpHub, selectToolsForTurn, and /mcp serverEndpoint',
+          'Run tests to verify pass',
+          'Commit Task 6'
+        ],
+        exampleTitle: 'ตัวอย่างคัดกรอง Tool ในระบบใหญ่ (มี 25+ APIs)',
+        exampleNote: 'แทนที่จะส่งทุก tool ให้ AI จนเปลือง token ตัว Router จะคัดเฉพาะกลุ่มที่เกี่ยวข้องให้ก่อน',
+        exampleCode: `// ระบบมี 25 tools (billing: 5, hr: 20)
+// ผู้ใช้ถาม: "เช็กใบแจ้งหนี้เดือนนี้หน่อย"
+selectToolsForTurn({ allTools, userInput, decisionProvider, maxTools: 20 })
+
+// Result: ส่งให้ Main LLM แค่ 5 tools ของ billing + meta-tool aimian.search_tools
+{
+  "tools": ["billing.op_0", "billing.op_1", "..."],
+  "metaSearchEnabled": true
+}`
+      },
+      {
+        id: 7,
+        title: 'Session Memory, Bounded Tool Loop & Approval State Machine',
+        thaiSummary: 'ระบบความจำบทสนทนาแบบสรุปย่ออัตโนมัติ, Tool Loop มีเพดานเวลา/รอบ, Write Guardrail และกลไกหยุดรออนุมัติ + แก้ไขค่าก่อนยืนยัน',
+        files: ['src/runtime/memory.ts', 'src/runtime/toolLoop.ts', 'src/runtime/approvals.ts'],
+        defaultSteps: [
+          'Write failing tests for multi-tool auto+confirm pause, editedArguments validation, guardrail veto, reject resume',
+          'Run tests to verify failure',
+          'Implement memory.ts, toolLoop.ts, and approvals.ts',
+          'Run tests to verify pass',
+          'Commit Task 7'
+        ],
+        exampleTitle: 'ตัวอย่างหยุดรออนุมัติ (Pause) → แก้ไขวันส่ง → ยืนยัน (Resume)',
+        exampleNote: 'ไม่เก็บ user token ลงฐานข้อมูล และถ้าผู้ใช้กดยกเลิก AI จะตอบปิดจังหวะให้เรียบร้อย',
+        exampleCode: `// 1) AI ขอสร้างงาน -> Aimian หยุดและคืน status: awaiting_approval
+{
+  "status": "awaiting_approval",
+  "approval": {
+    "id": "apr_42",
+    "toolName": "taskflow.createTask",
+    "arguments": { "title": "ทำหน้า Login", "dueDate": "2026-12-18" },
+    "expiresAt": "2026-12-17T10:40:00Z"
+  }
+}
+
+// 2) แอปส่งคำสั่งยืนยันพร้อมแก้กำหนดส่ง + แนบ token ใหม่
+POST /v1/approvals/apr_42/confirm
+{ "externalUserId": "u1", "editedArguments": { "title": "ทำหน้า Login", "dueDate": "2026-12-20" }, "upstreamAuth": { ... } }
+// => ยิง API จริง แล้วคืน { "status": "completed", "message": { "content": "สร้างงานเรียบร้อยแล้วครับ" } }`
+      },
+      {
+        id: 8,
+        title: 'Agent Orchestrator (Stateful Chat, Stateless Run & Direct Decisions)',
+        thaiSummary: 'ตัวประสานงานหลักเชื่อม Decision Pre-Gate, Tool Selection, Tool Loop, บันทึกประวัติ, Audit Log และรองรับทั้งแชตมีประวัติและ /run ครั้งเดียวจบ',
+        files: ['src/runtime/orchestrator.ts', 'tests/runtime/orchestrator.test.ts'],
+        defaultSteps: [
+          'Write failing tests for 409 pending guard, skipRule short-circuit, and stateless sessionless approval',
+          'Run tests to verify failure',
+          'Implement AgentOrchestrator',
+          'Run tests to verify pass',
+          'Commit Task 8'
+        ],
+        exampleTitle: 'ตัวอย่าง Decision Pre-Gate ข้ามข้อความคุยเล่น (ประหยัด Token)',
+        exampleNote: 'ถ้าคนพิมพ์แค่ "5555" ตัว Decision 2 ตัดจบทันทีโดยไม่เสียค่าเรียก Main LLM และไม่รกประวัติแชต',
+        exampleCode: `POST /v1/sessions/ses_1/messages
+{ "externalUserId": "u1", "message": "5555" }
+
+// Decision 2 ตอบ idle = 0.99 -> เข้า skipRule
+{
+  "status": "completed",
+  "skippedByDecision": true,
+  "message": { "role": "assistant", "content": "" }
+}
+// Main LLM calls = 0 ✅`
+      },
+      {
+        id: 9,
+        title: 'HTTP API Layer (Auth, CORS, Rate Limiting, Admin & Runtime Routes, SSE)',
+        thaiSummary: 'เปิดเส้น HTTP API ครบทั้ง 7 กลุ่มด้วย Fastify, ตรวจ X-Aimian-Api-Key แยก admin/runtime, ตั้งค่า CORS สำหรับเว็บอื่น, Rate Limit และ SSE Streaming',
+        files: ['src/api/authPlugin.ts', 'src/api/routes/adminRoutes.ts', 'src/api/routes/runtimeRoutes.ts', 'src/api/app.ts'],
+        defaultSteps: [
+          'Write failing HTTP tests for auth scopes, CORS, stdio rejection, provider delete guard',
+          'Run tests to verify failure',
+          'Implement authPlugin, adminRoutes, runtimeRoutes, and buildApp',
+          'Run tests to verify pass',
+          'Commit Task 9'
+        ],
+        exampleTitle: 'ตัวอย่างเรียก API จากเว็บภายนอก (CORS + X-Aimian-Api-Key)',
+        exampleNote: 'แยก Header ของ Aimian ออกจาก Authorization ของผู้ใช้ชัดเจน ไม่มีวันชนกัน',
+        exampleCode: `curl -X POST http://localhost:4000/v1/sessions/ses_1/messages \\
+  -H "X-Aimian-Api-Key: aim_runtime_web_b_xxx" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "externalUserId": "u_42",
+    "message": "งานค้างของฉันสัปดาห์นี้มีอะไรบ้าง",
+    "stream": true,
+    "upstreamAuth": {
+      "taskflow": { "bearerToken": "eyJhbGciOi..." }
+    }
+  }'`
+      },
+      {
+        id: 10,
+        title: 'Process Entrypoint, Docker Packaging & End-to-End Verification',
+        thaiSummary: 'สร้างจุดเริ่มเซิร์ฟเวอร์, Dockerfile + compose.yaml และทดสอบ End-to-End จำลองการทำงานเต็มวงจรเหมือน TaskFlow เชื่อม Aimian จริง',
+        files: ['src/index.ts', '.env.example', 'Dockerfile', 'compose.yaml', 'tests/e2e/aimianE2e.test.ts'],
+        defaultSteps: [
+          'Write full E2E integration test (TaskFlow mock + LLM mock + Decision 2 mock)',
+          'Run E2E test to verify failure',
+          'Implement src/index.ts, .env.example, Dockerfile, compose.yaml',
+          'Run npm run build && npm test (all pass)',
+          'Commit Task 10'
+        ],
+        exampleTitle: 'ตัวอย่างรันขึ้นระบบจริงด้วย Docker Compose',
+        exampleNote: 'รัน Aimian + MongoDB 7 พร้อมใช้งานคู่กับ TaskFlow หรือเว็บอื่นได้ทันที',
+        exampleCode: `# 1) ตั้งค่าคีย์ใน .env แล้วรัน
+docker compose up --build -d
+
+# 2) เช็กสถานะเซิร์ฟเวอร์
+curl http://localhost:4000/health
+# => { "status": "ok", "service": "aimian", "version": "1.0.0" }
+
+# 3) ทดสอบผ่านครบทุกชุด (Unit + Integration + E2E)
+npm run build && npm test`
+      }
+    ];
+
+    let activeFilter = 'all';
+    let livePlanData = null;
+
+    const STATUS_TEXT = {
+      pending: 'รอดำเนินการ',
+      in_progress: 'กำลังทำ',
+      done: 'เสร็จแล้ว'
+    };
+
+    function parseMarkdownPlan(md) {
+      const statuses = {};
+      const tableMatch = md.match(/<!-- PLAN_STATUS_START -->([\s\S]*?)<!-- PLAN_STATUS_END -->/);
+      if (tableMatch) {
+        const rows = tableMatch[1].split('\n');
+        for (const row of rows) {
+          const m = row.match(/\|\s*Task\s+(\d+)\s*\|[^|]+\|\s*`?(pending|in_progress|done)`?\s*\|/i);
+          if (m) statuses[Number(m[1])] = m[2].toLowerCase();
+        }
+      }
+
+      const taskSteps = {};
+      const sections = md.split(/(?=### Task \d+:)/);
+      for (const sec of sections) {
+        const hdr = sec.match(/^### Task (\d+):/);
+        if (!hdr) continue;
+        const id = Number(hdr[1]);
+        const steps = [];
+        const stepRegex = /^- \[([ xX])\] \*\*(Step \d+:[^*]+)\*\*/gm;
+        let sm;
+        while ((sm = stepRegex.exec(sec)) !== null) {
+          steps.push({ checked: sm[1].toLowerCase() === 'x', label: sm[2].trim() });
+        }
+        taskSteps[id] = steps;
+      }
+      return { statuses, taskSteps };
+    }
+
+    function escapeHtml(str) {
+      return str.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function render() {
+      const tasks = TASKS_META.map((meta) => {
+        const mdStatus = livePlanData?.statuses?.[meta.id];
+        const mdSteps = livePlanData?.taskSteps?.[meta.id];
+        const steps = (mdSteps && mdSteps.length)
+          ? mdSteps
+          : meta.defaultSteps.map((s, i) => ({ checked: mdStatus === 'done', label: `Step ${i + 1}: ${s}` }));
+
+        let status = mdStatus || 'pending';
+        if (!mdStatus && steps.length) {
+          const doneCount = steps.filter((s) => s.checked).length;
+          if (doneCount === steps.length) status = 'done';
+          else if (doneCount > 0) status = 'in_progress';
+        }
+        return { ...meta, status, steps };
+      });
+
+      const doneTasks = tasks.filter((t) => t.status === 'done').length;
+      const inProgressTasks = tasks.filter((t) => t.status === 'in_progress').length;
+      const pendingTasks = tasks.filter((t) => t.status === 'pending').length;
+      const totalSteps = tasks.reduce((acc, t) => acc + t.steps.length, 0);
+      const doneSteps = tasks.reduce((acc, t) => acc + t.steps.filter((s) => s.checked).length, 0);
+      const pct = totalSteps ? Math.round((doneSteps / totalSteps) * 100) : 0;
+
+      document.getElementById('statTotal').textContent = tasks.length;
+      document.getElementById('statDone').textContent = doneTasks;
+      document.getElementById('statInProgress').textContent = inProgressTasks;
+      document.getElementById('statPending').textContent = pendingTasks;
+      document.getElementById('progressLabel').textContent = `ความคืบหน้ารวม: ${doneTasks} / ${tasks.length} Tasks (${doneSteps} / ${totalSteps} Steps)`;
+      document.getElementById('progressPct').textContent = `${pct}%`;
+      document.getElementById('progressFill').style.width = `${pct}%`;
+
+      const filtered = activeFilter === 'all' ? tasks : tasks.filter((t) => t.status === activeFilter);
+      const listEl = document.getElementById('taskList');
+
+      if (!filtered.length) {
+        listEl.innerHTML = `<div class="box" style="text-align:center;color:var(--muted);padding:32px;">ยังไม่มี Task ในสถานะ "${STATUS_TEXT[activeFilter] || activeFilter}"</div>`;
+        return;
+      }
+
+      listEl.innerHTML = filtered.map((t) => {
+        const badgeDot = t.status === 'in_progress'
+          ? '<span class="dot pulse"></span>'
+          : t.status === 'done'
+            ? '<span>✓</span>'
+            : '<span class="dot" style="opacity:0.55"></span>';
+
+        const stepsHtml = t.steps.map((s) => `
+          <li class="${s.checked ? 'checked' : ''}">
+            <span class="step-icon">${s.checked ? '✓' : ''}</span>
+            <span>${escapeHtml(s.label)}</span>
+          </li>
+        `).join('');
+
+        const filesHtml = t.files.map((f) => `<span class="file-chip">${escapeHtml(f)}</span>`).join('');
+
+        return `
+          <section class="task-card status-${t.status}">
+            <div class="task-header">
+              <div>
+                <div class="task-title-row">
+                  <span class="task-num">Task ${t.id}</span>
+                  <h2 class="task-name">${escapeHtml(t.title)}</h2>
+                </div>
+                <p class="task-desc">${escapeHtml(t.thaiSummary)}</p>
+              </div>
+              <span class="badge ${t.status}">${badgeDot} ${STATUS_TEXT[t.status]}</span>
+            </div>
+
+            <div class="task-body">
+              <div class="box">
+                <div class="box-title">
+                  <span>ขั้นตอนในแผน (${t.steps.filter((s) => s.checked).length}/${t.steps.length})</span>
+                </div>
+                <div class="files-wrap">${filesHtml}</div>
+                <ul class="steps">${stepsHtml}</ul>
+              </div>
+
+              <div class="box">
+                <div class="box-title">
+                  <span>ตัวอย่าง: ${escapeHtml(t.exampleTitle)}</span>
+                </div>
+                <p class="example-note">${escapeHtml(t.exampleNote)}</p>
+                <pre class="code-block"><code>${escapeHtml(t.exampleCode)}</code></pre>
+              </div>
+            </div>
+          </section>
+        `;
+      }).join('');
+    }
+
+    async function syncFromServer() {
+      const syncPill = document.getElementById('syncPill');
+      const syncText = document.getElementById('syncText');
+      if (location.protocol === 'file:') {
+        syncPill.classList.remove('live');
+        syncText.textContent = 'โหมดเปิดไฟล์ตรง (รัน serve-dashboard.mjs เพื่อ auto-sync)';
+        render();
+        return;
+      }
+      try {
+        const res = await fetch('/api/plan?t=' + Date.now(), { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        livePlanData = parseMarkdownPlan(data.markdown);
+        syncPill.classList.add('live');
+        syncText.textContent = 'เชื่อมต่อสด (อัปเดตอัตโนมัติทุก 2 วิ)';
+        document.getElementById('lastUpdated').textContent = 'อัปเดตล่าสุด: ' + new Date(data.updatedAt).toLocaleTimeString('th-TH');
+        render();
+      } catch {
+        syncPill.classList.remove('live');
+        syncText.textContent = 'รอการเชื่อมต่อเซิร์ฟเวอร์...';
+        render();
+      }
+    }
+
+    document.querySelectorAll('.filter-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.filter-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeFilter = btn.dataset.filter;
+        render();
+      });
+    });
+
+    render();
+    syncFromServer();
+    if (location.protocol !== 'file:') {
+      setInterval(syncFromServer, 2000);
+    }
+  </script>
+</body>
+</html>
