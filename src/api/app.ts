@@ -1,5 +1,13 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import cors from '@fastify/cors';
-import Fastify, { type FastifyInstance, type FastifyServerOptions } from 'fastify';
+import fastifyStatic from '@fastify/static';
+import Fastify, {
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+  type FastifyServerOptions,
+} from 'fastify';
 import { ZodError } from 'zod';
 import type { AimianConfig } from '../config.js';
 import { ExternalMcpHub } from '../mcp/clients.js';
@@ -25,6 +33,7 @@ export interface AppDependencies {
   ssrf?: SsrfOptions;
   fetchFn?: typeof fetch;
   logger?: FastifyServerOptions['logger'];
+  webDistDir?: string;
 }
 
 function resolveLoggerOption(
@@ -75,6 +84,63 @@ function isDuplicateKeyError(err: unknown): boolean {
     'code' in err &&
     (err as { code?: unknown }).code === 11000
   );
+}
+
+const GUARDED_API_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+
+async function sendNotFoundJson(req: FastifyRequest, reply: FastifyReply) {
+  return reply.code(404).send({
+    error: 'not_found',
+    message: `Route ${req.method}:${req.url} not found`,
+  });
+}
+
+async function registerStaticConsole(
+  app: FastifyInstance,
+  webDistDir: string,
+  exposeMcpServer: boolean,
+): Promise<void> {
+  const resolvedDir = path.resolve(webDistDir);
+  const indexHtmlPath = path.join(resolvedDir, 'index.html');
+  if (!fs.existsSync(indexHtmlPath)) {
+    return;
+  }
+
+  await app.register(async (webScope) => {
+    webScope.addHook('onRoute', (routeOptions) => {
+      routeOptions.config = {
+        ...(routeOptions.config ?? {}),
+        skipAuth: true,
+        rateLimit: false,
+      };
+    });
+
+    await webScope.register(fastifyStatic, {
+      root: resolvedDir,
+      prefix: '/',
+      wildcard: false,
+      decorateReply: false,
+    });
+  });
+
+  // Guard /v1/* and /mcp/* so unmatched API/MCP paths enforce auth and never receive SPA HTML.
+  for (const url of ['/v1', '/v1/*', '/mcp/*', ...(exposeMcpServer ? [] : ['/mcp'])]) {
+    app.route({
+      method: [...GUARDED_API_METHODS],
+      url,
+      handler: sendNotFoundJson,
+    });
+  }
+
+  app.get('/assets/*', { config: { skipAuth: true, rateLimit: false } }, sendNotFoundJson);
+
+  app.get('/*', { config: { skipAuth: true, rateLimit: false } }, async (_req, reply) => {
+    const html = await fs.promises.readFile(indexHtmlPath);
+    return reply
+      .header('Cache-Control', 'no-cache')
+      .type('text/html; charset=utf-8')
+      .send(html);
+  });
 }
 
 /**
@@ -247,6 +313,12 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
       getStaticStdioTools: () => mcpHub.listStaticStdioTools(),
     });
   }
+
+  await registerStaticConsole(
+    app,
+    deps.webDistDir ?? path.resolve(process.cwd(), 'dist/web'),
+    config.exposeMcpServer,
+  );
 
   return app;
 }
