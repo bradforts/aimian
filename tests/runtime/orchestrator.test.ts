@@ -11,6 +11,7 @@ import type {
   AssistantDoc,
   McpApiSpecDoc,
   McpServerDoc,
+  NormalizedTool,
   ProviderDoc,
   SessionDoc,
 } from '../../src/storage/types.js';
@@ -1015,5 +1016,136 @@ describe('AgentOrchestrator with MongoAimianStore (Approvals Persistence & runDe
       { role: 'user', text: 'haha' },
       { role: 'assistant', text: 'Noted!' },
     ]);
+  });
+
+  it('bounds tools passed to chatProvider.complete on confirmApproval when allowedTools > 20 while preserving approval.toolName and full search_tools pool', async () => {
+    await seedBaseEntities();
+    const now = new Date();
+
+    const manyTools: NormalizedTool[] = Array.from({ length: 29 }, (_, i) => ({
+      name: `crm.read_${i}`,
+      namespace: 'crm',
+      description: `read item ${i}`,
+      inputSchema: { type: 'object', properties: {} },
+      defaultPolicy: 'auto',
+      tags: ['crm'],
+      httpBinding: {
+        method: 'GET',
+        urlTemplate: `${upstreamBaseUrl}/crm/${i}`,
+        params: [],
+      },
+    }));
+    // Put a confirm tool at index 29 that does NOT match userInput keywords
+    manyTools.push({
+      name: 'crm.commit_ledger',
+      namespace: 'crm',
+      description: 'commit financial ledger adjustment',
+      inputSchema: { type: 'object', properties: {} },
+      defaultPolicy: 'confirm',
+      tags: ['ledger'],
+      httpBinding: {
+        method: 'POST',
+        urlTemplate: `${upstreamBaseUrl}/crm/ledger`,
+        params: [],
+      },
+    });
+
+    await store.createApiSpec({
+      id: 'spec_crm',
+      ownerAppId: null,
+      namespace: 'crm',
+      format: 'manifest',
+      baseUrl: upstreamBaseUrl,
+      authConfig: { type: 'none' },
+      spec: {},
+      normalizedTools: manyTools,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await store.updateAssistant('ast1', {
+      allowedNamespaces: ['crm'],
+    });
+
+    // Seed an approval whose toolName ('crm.commit_ledger') and an unpicked tool ('crm.read_28')
+    // are outside top-20 keyword scoring for 'read_0 read_1', and verify search_tools searches all 30.
+    await store.createApproval({
+      id: 'apr_bounded',
+      appId: 'app1',
+      sessionId: 'ses1',
+      externalUserId: 'user-1',
+      status: 'pending',
+      toolName: 'crm.commit_ledger',
+      arguments: {},
+      summary: 'crm.commit_ledger',
+      loopSnapshot: {
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'check read_0 and read_1' }] },
+          {
+            role: 'assistant',
+            content: [],
+            toolCalls: [
+              { id: 'tc_prev', name: 'crm.read_28', arguments: {} },
+              { id: 'tc_apr', name: 'crm.commit_ledger', arguments: {} },
+            ],
+          },
+          {
+            role: 'tool',
+            toolCallId: 'tc_prev',
+            toolName: 'crm.read_28',
+            content: [{ type: 'text', text: 'ok' }],
+          },
+        ],
+        remainingToolCalls: [],
+        round: 0,
+        usedToolChars: 2,
+        toolCallId: 'tc_apr',
+      },
+      expiresAt: new Date(Date.now() + 60_000),
+      createdAt: now,
+    });
+
+    const chatComplete = vi
+      .fn()
+      .mockResolvedValueOnce({
+        content: '',
+        model: 'mock-chat-v1',
+        toolCalls: [{ id: 'tc_search', name: 'aimian.search_tools', arguments: { query: 'read_27' } }],
+      })
+      .mockResolvedValueOnce({
+        content: 'Ledger committed.',
+        model: 'mock-chat-v1',
+      });
+
+    const { orch } = createSeededDeps(chatComplete);
+    const res = await orch.confirmApproval({
+      approvalId: 'apr_bounded',
+      appId: 'app1',
+      externalUserId: 'user-1',
+    });
+
+    expect(res.status).toBe('completed');
+    expect(res.content).toBe('Ledger committed.');
+    expect(chatComplete).toHaveBeenCalledTimes(2);
+
+    const sentTools = chatComplete.mock.calls[0][0].tools as Array<{ name: string }>;
+    const sentNames = sentTools.map((t) => t.name);
+    // 20 selected + 2 required tools not in top 20 (crm.commit_ledger, crm.read_28) + 1 aimian.search_tools = 23 (< 31)
+    expect(sentTools.length).toBeLessThanOrEqual(20 + 2 + 1);
+    expect(sentTools.length).toBeLessThan(manyTools.length);
+    expect(sentNames).toContain('crm.commit_ledger');
+    expect(sentNames).toContain('crm.read_28');
+    expect(sentNames).toContain('aimian.search_tools');
+
+    // Verify aimian.search_tools on resume still searched across the full 30-tool catalog
+    const secondCallMsgs = chatComplete.mock.calls[1][0].messages as Array<{
+      role: string;
+      toolName?: string;
+      content: Array<{ text: string }>;
+    }>;
+    const searchMsg = secondCallMsgs.find(
+      (m) => m.role === 'tool' && m.toolName === 'aimian.search_tools',
+    );
+    expect(searchMsg).toBeDefined();
+    expect(searchMsg!.content[0]!.text).toContain('crm.read_27');
   });
 });

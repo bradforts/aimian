@@ -32,7 +32,6 @@ import type { ExternalMcpHub } from '../mcp/clients.js';
 import {
   AIMIAN_SEARCH_TOOLS_NAME,
   createSearchToolsMetaTool,
-  filterAllowedTools,
   resolveEffectiveToolsForApp,
   selectToolsForTurn,
 } from '../mcp/router.js';
@@ -1053,23 +1052,71 @@ export class AgentOrchestrator {
       : undefined;
 
     const catalog = await this.loadToolsForApp(approval.appId);
-    const allowedTools = assistant
-      ? filterAllowedTools(catalog.effectiveTools, assistant)
-      : catalog.effectiveTools.filter((t) => t.policy !== 'deny');
-
-    const maxTools = this.maxToolsPerTurn ?? 20;
-    const includeMetaSearch =
-      allowedTools.length > maxTools ||
-      approval.loopSnapshot.messages.some((m) =>
-        m.toolCalls?.some((tc) => tc.name === AIMIAN_SEARCH_TOOLS_NAME),
-      );
-    const metaBundle = createSearchToolsMetaTool(allowedTools);
-    const tools = includeMetaSearch ? [...allowedTools, metaBundle.definition] : allowedTools;
-    const executeTool = this.createTurnToolExecutor(catalog, metaBundle.execute);
-
     const executionDecisionProvider = this.wrapDecisionProviderWithFallback(
       decisionBundle,
       approval.appId,
+    );
+
+    const syntheticAssistant: AssistantDoc = assistant ?? {
+      id: '__approval_fallback__',
+      appId: approval.appId,
+      name: 'fallback',
+      systemPrompt: '',
+      chatProviderId: chatProviderDoc.id,
+      allowedNamespaces: ['*'],
+      allowedTools: [],
+      deniedTools: [],
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
+    };
+
+    const userInput = this.extractUserTextForRouting(approval.loopSnapshot.messages);
+    const toolSelection = await selectToolsForTurn({
+      allTools: catalog.effectiveTools,
+      assistant: syntheticAssistant,
+      userInput,
+      decisionProvider: executionDecisionProvider,
+      ...(this.maxToolsPerTurn !== undefined ? { maxTools: this.maxToolsPerTurn } : {}),
+    });
+
+    const allAllowedByName = new Map(
+      toolSelection.allAllowedTools.map((tool) => [tool.name, tool]),
+    );
+    const selectedByName = new Map(
+      toolSelection.tools.map((tool) => [tool.name, tool]),
+    );
+
+    const requiredToolNames = new Set<string>([approval.toolName]);
+    for (const tc of approval.loopSnapshot.remainingToolCalls) {
+      requiredToolNames.add(tc.name);
+    }
+    for (const msg of approval.loopSnapshot.messages) {
+      for (const tc of msg.toolCalls ?? []) {
+        requiredToolNames.add(tc.name);
+      }
+    }
+
+    for (const toolName of requiredToolNames) {
+      if (toolName === AIMIAN_SEARCH_TOOLS_NAME || selectedByName.has(toolName)) {
+        continue;
+      }
+      const allowedTool = allAllowedByName.get(toolName);
+      if (allowedTool) {
+        selectedByName.set(toolName, allowedTool);
+      }
+    }
+
+    const priorMetaUsed = approval.loopSnapshot.messages.some((m) =>
+      m.toolCalls?.some((tc) => tc.name === AIMIAN_SEARCH_TOOLS_NAME),
+    );
+    const includeMetaSearch = toolSelection.metaSearchEnabled || priorMetaUsed;
+    const metaBundle = createSearchToolsMetaTool(toolSelection.allAllowedTools);
+    const tools = includeMetaSearch
+      ? [...selectedByName.values(), metaBundle.definition]
+      : [...selectedByName.values()];
+    const executeTool = this.createTurnToolExecutor(
+      catalog,
+      includeMetaSearch ? metaBundle.execute : undefined,
     );
 
     return {
@@ -1479,7 +1526,7 @@ export class AgentOrchestrator {
   }
 
   private extractUserTextForRouting(
-    messages: ChatMessage[],
+    messages: ReadonlyArray<{ role: ChatMessage['role']; content: ContentBlock[] }>,
     explicitInput?: MessageInput,
   ): string {
     if (explicitInput !== undefined) {
