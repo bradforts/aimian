@@ -14,6 +14,8 @@ import {
   logoutConsole,
   type ConsoleUser,
 } from './lib/api';
+import { AssistantsPage } from './pages/AssistantsPage';
+import { CapabilitiesPage } from './pages/CapabilitiesPage';
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProvidersPage } from './pages/ProvidersPage';
@@ -27,9 +29,11 @@ function resolveTabFromPath(pathname: string): ConsoleTabId {
 function TabPlaceholder({
   tabId,
   onNavigate,
+  selectedAssistantId,
 }: {
   tabId: ConsoleTabId;
   onNavigate: (nextTab: ConsoleTabId) => void;
+  selectedAssistantId: string | null;
 }) {
   const current = CONSOLE_NAV_TABS.find((item) => item.id === tabId) ?? CONSOLE_NAV_TABS[0];
   const Icon = current.icon;
@@ -50,6 +54,11 @@ function TabPlaceholder({
               <p className="mt-1 text-sm leading-relaxed text-slate-500">
                 {current.description}
               </p>
+              {tabId === 'playground' && selectedAssistantId ? (
+                <p className="mt-2 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 font-mono text-xs font-medium text-indigo-700">
+                  ผู้ช่วยที่เลือกไว้: {selectedAssistantId}
+                </p>
+              ) : null}
             </div>
           </div>
 
@@ -121,6 +130,7 @@ function ConsoleShell() {
   const [activeTab, setActiveTab] = useState<ConsoleTabId>(() =>
     resolveTabFromPath(window.location.pathname),
   );
+  const [selectedAssistantId, setSelectedAssistantId] = useState<string | null>(null);
   const [healthState, setHealthState] = useState<ServerHealthState>('checking');
 
   const checkHealth = useCallback(async () => {
@@ -182,6 +192,14 @@ function ConsoleShell() {
     }
   }, []);
 
+  const handleOpenPlayground = useCallback(
+    (assistantId: string) => {
+      setSelectedAssistantId(assistantId);
+      handleSelectTab('playground');
+    },
+    [handleSelectTab],
+  );
+
   const handleLogout = useCallback(async () => {
     setLoggingOut(true);
     try {
@@ -223,8 +241,16 @@ function ConsoleShell() {
         <OverviewPage onNavigate={handleSelectTab} />
       ) : activeTab === 'providers' ? (
         <ProvidersPage />
+      ) : activeTab === 'capabilities' ? (
+        <CapabilitiesPage />
+      ) : activeTab === 'assistants' ? (
+        <AssistantsPage onOpenPlayground={handleOpenPlayground} />
       ) : (
-        <TabPlaceholder tabId={activeTab} onNavigate={handleSelectTab} />
+        <TabPlaceholder
+          tabId={activeTab}
+          onNavigate={handleSelectTab}
+          selectedAssistantId={selectedAssistantId}
+        />
       )}
     </Layout>
   );
