@@ -270,6 +270,23 @@ export interface AuditLogDoc {
   createdAt: Date;
 }
 
+export interface AdminUserDoc {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AdminSessionDoc {
+  id: string;
+  adminUserId: string;
+  tokenHash: string;
+  expiresAt: Date;
+  createdAt: Date;
+}
+
 export interface ListMessagesOptions {
   limit?: number;
   onlyUncompacted?: boolean;
@@ -375,4 +392,14 @@ export interface AimianStore {
   // audit_logs
   createAuditLog(doc: AuditLogDoc): Promise<AuditLogDoc>;
   listAuditLogs(appId: string, limit?: number): Promise<AuditLogDoc[]>;
+
+  // admin_users
+  createAdminUser(doc: AdminUserDoc): Promise<AdminUserDoc>;
+  findAdminUserByEmail(email: string): Promise<AdminUserDoc | null>;
+  findAdminUserById(id: string): Promise<AdminUserDoc | null>;
+
+  // admin_sessions
+  createAdminSession(doc: AdminSessionDoc): Promise<AdminSessionDoc>;
+  findAdminSessionByHash(tokenHash: string): Promise<AdminSessionDoc | null>;
+  deleteAdminSessionByHash(tokenHash: string): Promise<boolean>;
 }

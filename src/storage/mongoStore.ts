@@ -1,5 +1,7 @@
 import type { Collection, Db, Filter } from 'mongodb';
 import type {
+  AdminSessionDoc,
+  AdminUserDoc,
   AimianStore,
   ApiKeyDoc,
   ApprovalDoc,
@@ -69,6 +71,8 @@ export class MongoAimianStore implements AimianStore {
   private readonly messages: Collection<MessageDoc>;
   private readonly approvals: Collection<ApprovalDoc>;
   private readonly auditLogs: Collection<AuditLogDoc>;
+  private readonly adminUsers: Collection<AdminUserDoc>;
+  private readonly adminSessions: Collection<AdminSessionDoc>;
 
   constructor(db: Db) {
     this.apiKeys = db.collection<ApiKeyDoc>('api_keys');
@@ -81,6 +85,8 @@ export class MongoAimianStore implements AimianStore {
     this.messages = db.collection<MessageDoc>('messages');
     this.approvals = db.collection<ApprovalDoc>('approvals');
     this.auditLogs = db.collection<AuditLogDoc>('audit_logs');
+    this.adminUsers = db.collection<AdminUserDoc>('admin_users');
+    this.adminSessions = db.collection<AdminSessionDoc>('admin_sessions');
   }
 
   /**
@@ -121,6 +127,14 @@ export class MongoAimianStore implements AimianStore {
 
       this.auditLogs.createIndex({ id: 1 }, { unique: true }),
       this.auditLogs.createIndex({ appId: 1, createdAt: -1 }),
+
+      this.adminUsers.createIndex({ id: 1 }, { unique: true }),
+      this.adminUsers.createIndex({ email: 1 }, { unique: true }),
+
+      this.adminSessions.createIndex({ id: 1 }, { unique: true }),
+      this.adminSessions.createIndex({ tokenHash: 1 }, { unique: true }),
+      this.adminSessions.createIndex({ adminUserId: 1 }),
+      this.adminSessions.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
     ]);
   }
 
@@ -519,5 +533,46 @@ export class MongoAimianStore implements AimianStore {
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();
+  }
+
+  // --- admin_users ---
+
+  async createAdminUser(doc: AdminUserDoc): Promise<AdminUserDoc> {
+    const normalized: AdminUserDoc = {
+      ...doc,
+      email: doc.email.trim().toLowerCase(),
+    };
+    await this.adminUsers.insertOne({ ...normalized });
+    return normalized;
+  }
+
+  async findAdminUserByEmail(email: string): Promise<AdminUserDoc | null> {
+    return this.adminUsers.findOne(
+      { email: email.trim().toLowerCase() },
+      { projection: NO_MONGO_ID },
+    );
+  }
+
+  async findAdminUserById(id: string): Promise<AdminUserDoc | null> {
+    return this.adminUsers.findOne({ id }, { projection: NO_MONGO_ID });
+  }
+
+  // --- admin_sessions ---
+
+  async createAdminSession(doc: AdminSessionDoc): Promise<AdminSessionDoc> {
+    await this.adminSessions.insertOne({ ...doc });
+    return doc;
+  }
+
+  async findAdminSessionByHash(tokenHash: string): Promise<AdminSessionDoc | null> {
+    return this.adminSessions.findOne(
+      { tokenHash, expiresAt: { $gt: new Date() } },
+      { projection: NO_MONGO_ID },
+    );
+  }
+
+  async deleteAdminSessionByHash(tokenHash: string): Promise<boolean> {
+    const res = await this.adminSessions.deleteOne({ tokenHash });
+    return res.deletedCount > 0;
   }
 }

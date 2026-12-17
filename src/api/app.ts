@@ -13,6 +13,7 @@ import type { SsrfOptions } from '../security/ssrf.js';
 import type { AimianStore } from '../storage/types.js';
 import { registerAuthAndRateLimit } from './authPlugin.js';
 import { registerAdminRoutes } from './routes/adminRoutes.js';
+import { registerConsoleAuthRoutes } from './routes/consoleAuthRoutes.js';
 import { registerRuntimeRoutes } from './routes/runtimeRoutes.js';
 
 export interface AppDependencies {
@@ -55,7 +56,7 @@ function collectBodySecrets(body: unknown): string[] {
   }
   const obj = body as Record<string, unknown>;
   const secrets: string[] = [];
-  for (const key of ['apiKey', 'serviceSecret', 'secret', 'authToken']) {
+  for (const key of ['apiKey', 'serviceSecret', 'secret', 'authToken', 'password']) {
     const val = obj[key];
     if (typeof val === 'string' && val.length > 0) {
       secrets.push(val);
@@ -202,9 +203,11 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     });
   });
 
-  const corsOrigin = config.corsOrigins.includes('*') ? '*' : config.corsOrigins;
+  const hasWildcardCors = config.corsOrigins.includes('*');
+  const corsOrigin = hasWildcardCors ? '*' : config.corsOrigins;
   await app.register(cors, {
     origin: corsOrigin,
+    credentials: config.corsOrigins.length > 0 && !hasWildcardCors,
     methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
   });
 
@@ -215,6 +218,10 @@ export async function buildApp(deps: AppDependencies): Promise<FastifyInstance> 
     service: 'aimian',
     version: '1.0.0',
   }));
+
+  await app.register(async (consoleAuthScope) => {
+    await registerConsoleAuthRoutes(consoleAuthScope, { store });
+  });
 
   await app.register(async (adminScope) => {
     await registerAdminRoutes(adminScope, {

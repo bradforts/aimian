@@ -4,6 +4,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { hashApiKey } from '../security/crypto.js';
 import { AimianError } from '../runtime/toolLoop.js';
 import type { AimianStore, ApiKeyScope } from '../storage/types.js';
+import { CONSOLE_SESSION_COOKIE, parseCookieHeader } from './routes/consoleAuthRoutes.js';
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export interface RequestAuthContext {
   keyId: string;
@@ -88,30 +91,63 @@ export async function registerAuthAndRateLimit(
     }
 
     const rawHeader = req.headers['x-aimian-api-key'];
-    if (typeof rawHeader !== 'string' || rawHeader.trim().length === 0) {
-      return reply.code(401).send({
-        error: 'unauthorized',
-        message: 'Missing or invalid X-Aimian-Api-Key header',
-      });
+    if (rawHeader !== undefined) {
+      if (typeof rawHeader !== 'string' || rawHeader.trim().length === 0) {
+        return reply.code(401).send({
+          error: 'unauthorized',
+          message: 'Missing or invalid X-Aimian-Api-Key header',
+        });
+      }
+
+      const keyDoc = await opts.store.findApiKeyByHash(hashApiKey(rawHeader.trim()));
+      if (!keyDoc || !keyDoc.active) {
+        return reply.code(401).send({
+          error: 'unauthorized',
+          message: 'Invalid or inactive API key',
+        });
+      }
+
+      req.auth = {
+        keyId: keyDoc.id,
+        appId: keyDoc.appId,
+        scopes: keyDoc.scopes,
+        allowedNamespaces: keyDoc.allowedNamespaces,
+        ...(keyDoc.rateLimitPerMin !== undefined
+          ? { rateLimitPerMin: keyDoc.rateLimitPerMin }
+          : {}),
+      };
+      return;
     }
 
-    const keyDoc = await opts.store.findApiKeyByHash(hashApiKey(rawHeader.trim()));
-    if (!keyDoc || !keyDoc.active) {
-      return reply.code(401).send({
-        error: 'unauthorized',
-        message: 'Invalid or inactive API key',
-      });
+    const cookies = parseCookieHeader(req.headers.cookie);
+    const sessionToken = cookies[CONSOLE_SESSION_COOKIE];
+    if (sessionToken) {
+      const session = await opts.store.findAdminSessionByHash(hashApiKey(sessionToken));
+      if (session && session.expiresAt.getTime() > Date.now()) {
+        if (
+          MUTATING_METHODS.has(req.method.toUpperCase()) &&
+          req.headers['x-aimian-console'] !== '1'
+        ) {
+          return reply.code(403).send({
+            error: 'csrf_required',
+            message: 'Missing X-Aimian-Console header',
+          });
+        }
+
+        req.auth = {
+          keyId: session.id,
+          appId: 'platform',
+          scopes: ['admin'],
+          allowedNamespaces: ['*'],
+        };
+        return;
+      }
     }
 
-    req.auth = {
-      keyId: keyDoc.id,
-      appId: keyDoc.appId,
-      scopes: keyDoc.scopes,
-      allowedNamespaces: keyDoc.allowedNamespaces,
-      ...(keyDoc.rateLimitPerMin !== undefined
-        ? { rateLimitPerMin: keyDoc.rateLimitPerMin }
-        : {}),
-    };
+    return reply.code(401).send({
+      error: 'unauthorized',
+      message: 'Missing or invalid X-Aimian-Api-Key header',
+    });
   });
 
   await app.register(rateLimit, {

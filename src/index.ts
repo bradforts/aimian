@@ -3,6 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { MongoClient } from 'mongodb';
 import { buildApp } from './api/app.js';
 import { ensureBootstrapAdminKey } from './api/authPlugin.js';
+import { ensureBootstrapAdminUser } from './api/routes/consoleAuthRoutes.js';
 import { loadConfig, type AimianConfig } from './config.js';
 import { ExternalMcpHub } from './mcp/clients.js';
 import type { SsrfOptions } from './security/ssrf.js';
@@ -49,6 +50,7 @@ export async function startServer(
     const store = new MongoAimianStore(client.db(config.mongodbDb));
     await store.ensureIndexes();
     await ensureBootstrapAdminKey(store, config.bootstrapAdminKey);
+    await ensureBootstrapAdminUser(store, config.adminEmail, config.adminPassword);
 
     if (config.allowStdioMcp && config.stdioMcpConfig) {
       await mcpHub.loadStaticStdioServers(config.stdioMcpConfig);

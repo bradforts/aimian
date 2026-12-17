@@ -2,18 +2,23 @@ export const PINO_REDACT_PATHS: string[] = [
   'req.headers["x-aimian-api-key"]',
   'req.headers.authorization',
   'req.headers["x-goog-api-key"]',
+  'req.headers.cookie',
   'req.body.apiKey',
   'req.body.upstreamAuth',
   'req.body.secret',
   'req.body.serviceSecret',
   'req.body.authToken',
+  'req.body.password',
   'headers["x-aimian-api-key"]',
   'headers.authorization',
   'headers["x-goog-api-key"]',
+  'headers.cookie',
   'apiKey',
   'upstreamAuth',
   'serviceSecret',
   'authToken',
+  'password',
+  'passwordHash',
 ];
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
