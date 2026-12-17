@@ -53,38 +53,44 @@ function formatMessageForSummary(doc: MessageDoc): string {
  * timestamps (since `markMessagesCompacted` matches `createdAt <= upToCreatedAt`).
  */
 function findSafeCompactionSplit(messages: MessageDoc[], keepRecent: number): number {
-  let splitIdx = Math.max(0, messages.length - keepRecent);
-
-  while (splitIdx > 0 && messages[splitIdx]?.role === 'tool') {
-    splitIdx -= 1;
+  if (keepRecent <= 0) {
+    return messages.length;
   }
 
-  if (
-    splitIdx > 0 &&
-    splitIdx < messages.length &&
-    messages[splitIdx - 1]!.createdAt.getTime() === messages[splitIdx]!.createdAt.getTime()
+  const initialSplit = Math.max(0, messages.length - keepRecent);
+  if (initialSplit === 0) {
+    return 0;
+  }
+
+  let backed = initialSplit;
+  while (
+    backed > 0 &&
+    (backed === messages.length ||
+      messages[backed]!.role === 'tool' ||
+      messages[backed - 1]!.createdAt.getTime() === messages[backed]!.createdAt.getTime())
   ) {
-    const tiedMs = messages[splitIdx]!.createdAt.getTime();
-    let backed = splitIdx;
-    while (backed > 0 && messages[backed - 1]!.createdAt.getTime() === tiedMs) {
-      backed -= 1;
-    }
-    while (backed > 0 && messages[backed]?.role === 'tool') {
-      backed -= 1;
-    }
-
-    if (backed > 0) {
-      return backed;
-    }
-
-    let advanced = splitIdx;
-    while (advanced < messages.length && messages[advanced]!.createdAt.getTime() === tiedMs) {
-      advanced += 1;
-    }
-    return advanced;
+    backed -= 1;
   }
 
-  return splitIdx;
+  if (backed > 0) {
+    return backed;
+  }
+
+  let advanced = initialSplit;
+  while (
+    advanced < messages.length &&
+    (messages[advanced]!.role === 'tool' ||
+      (advanced > 0 &&
+        messages[advanced - 1]!.createdAt.getTime() === messages[advanced]!.createdAt.getTime()))
+  ) {
+    advanced += 1;
+  }
+
+  if (advanced >= messages.length) {
+    return 0;
+  }
+
+  return advanced;
 }
 
 /**

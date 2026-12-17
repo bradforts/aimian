@@ -6,6 +6,7 @@ import type {
   AssistantLoopConfig,
 } from '../storage/types.js';
 import type { EffectiveTool, UpstreamAuthMap } from '../mcp/types.js';
+import { redactSecrets } from '../security/redact.js';
 import {
   AimianError,
   BadRequestError,
@@ -60,6 +61,37 @@ export interface RejectApprovalInput {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function redactErrorSecrets(err: unknown, secrets: string[]): Error {
+  if (secrets.length === 0) {
+    return err instanceof Error ? err : new Error(String(err));
+  }
+  if (err instanceof AimianError) {
+    const safeMsg = redactSecrets(err.message, secrets);
+    const safeDetails = err.details
+      ? (JSON.parse(redactSecrets(JSON.stringify(err.details), secrets)) as Record<string, unknown>)
+      : undefined;
+    if (err instanceof BadRequestError) {
+      return new BadRequestError(safeMsg, err.code, safeDetails);
+    }
+    if (err instanceof ConflictError) {
+      return new ConflictError(safeMsg, err.code, safeDetails);
+    }
+    if (err instanceof NotFoundError) {
+      return new NotFoundError(safeMsg, err.code, safeDetails);
+    }
+    return new AimianError(err.statusCode, err.code, safeMsg, safeDetails);
+  }
+  if (err instanceof Error) {
+    const safeErr = new Error(redactSecrets(err.message, secrets));
+    safeErr.name = err.name;
+    if (err.stack) {
+      safeErr.stack = redactSecrets(err.stack, secrets);
+    }
+    return safeErr;
+  }
+  return new Error(redactSecrets(String(err), secrets));
 }
 
 /**
@@ -274,7 +306,7 @@ export class ApprovalService {
       await this.store
         .updateApprovalStatus(claimed.id, 'failed', new Date(this.now()))
         .catch(() => {});
-      throw err;
+      throw redactErrorSecrets(err, secrets);
     }
   }
 
@@ -308,32 +340,36 @@ export class ApprovalService {
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     });
 
-    return continueFromSnapshot({
-      store: this.store,
-      appId: input.appId,
-      sessionId: rejected.sessionId,
-      externalUserId: input.externalUserId,
-      approval: rejected,
-      toolResultContent: rejectionPayload,
-      toolTrace: {
-        toolName: rejected.toolName,
-        toolCallId: rejected.loopSnapshot.toolCallId,
-        policy: 'confirm',
-        status: 'rejected',
-        ok: false,
-      },
-      chatProvider: ctx.chatProvider,
-      model: ctx.model,
-      tools: ctx.tools,
-      executeTool: ctx.executeTool,
-      upstreamAuth: input.upstreamAuth,
-      decisionProvider: ctx.decisionProvider,
-      writeGuardrail: ctx.writeGuardrail,
-      loopConfig: ctx.loopConfig,
-      maxTokens: ctx.maxTokens,
-      temperature: ctx.temperature,
-      jsonMode: ctx.jsonMode,
-      now: this.now,
-    });
+    try {
+      return await continueFromSnapshot({
+        store: this.store,
+        appId: input.appId,
+        sessionId: rejected.sessionId,
+        externalUserId: input.externalUserId,
+        approval: rejected,
+        toolResultContent: rejectionPayload,
+        toolTrace: {
+          toolName: rejected.toolName,
+          toolCallId: rejected.loopSnapshot.toolCallId,
+          policy: 'confirm',
+          status: 'rejected',
+          ok: false,
+        },
+        chatProvider: ctx.chatProvider,
+        model: ctx.model,
+        tools: ctx.tools,
+        executeTool: ctx.executeTool,
+        upstreamAuth: input.upstreamAuth,
+        decisionProvider: ctx.decisionProvider,
+        writeGuardrail: ctx.writeGuardrail,
+        loopConfig: ctx.loopConfig,
+        maxTokens: ctx.maxTokens,
+        temperature: ctx.temperature,
+        jsonMode: ctx.jsonMode,
+        now: this.now,
+      });
+    } catch (err) {
+      throw redactErrorSecrets(err, collectUpstreamSecrets(input.upstreamAuth));
+    }
   }
 }

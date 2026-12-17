@@ -862,4 +862,255 @@ describe('Session Memory, ToolLoop & ApprovalService', () => {
     expect(sliced[0].role).toBe('assistant');
     expect(sliced[0].content[0].text).toBe('Done');
   });
+
+  it('handles same-millisecond createdAt + tool boundaries cleanly and defers when all messages share one timestamp', async () => {
+    const t0 = 1_700_000_000_000;
+    const summaryChat = makeChatProvider(
+      vi.fn().mockResolvedValue({ content: 'Compacted summary' }),
+    );
+
+    // Case 1: [user(900), user(1000), assistant(toolCalls, 1000), tool(1005), assistant(1010)]
+    // keepRecentMessages=2 lands on tool(1005); backing up must skip tool AND the t=1000 tie
+    // so assistant(toolCalls) and tool stay paired and uncompacted.
+    const sesBack = await store.createSession({
+      id: 'ses_tie_back',
+      appId: 'app1',
+      assistantId: 'ast1',
+      externalUserId: 'u1',
+      createdAt: new Date(t0),
+      updatedAt: new Date(t0),
+    });
+    await store.createMessages([
+      {
+        id: 'tb_1',
+        appId: 'app1',
+        sessionId: sesBack.id,
+        role: 'user',
+        content: [{ type: 'text', text: 'Earlier turn' }],
+        createdAt: new Date(t0 + 900),
+      },
+      {
+        id: 'tb_2',
+        appId: 'app1',
+        sessionId: sesBack.id,
+        role: 'user',
+        content: [{ type: 'text', text: 'Run list' }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'tb_3',
+        appId: 'app1',
+        sessionId: sesBack.id,
+        role: 'assistant',
+        content: [],
+        toolCalls: [{ id: 'tc_tb', name: 'taskflow.list', arguments: {} }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'tb_4',
+        appId: 'app1',
+        sessionId: sesBack.id,
+        role: 'tool',
+        toolCallId: 'tc_tb',
+        toolName: 'taskflow.list',
+        content: [{ type: 'text', text: '[]' }],
+        createdAt: new Date(t0 + 1005),
+      },
+      {
+        id: 'tb_5',
+        appId: 'app1',
+        sessionId: sesBack.id,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Listed' }],
+        createdAt: new Date(t0 + 1010),
+      },
+    ]);
+
+    const resBack = await maybeCompactSession(store, sesBack, summaryChat, {
+      threshold: 3,
+      keepRecentMessages: 2,
+    });
+    expect(resBack.compacted).toBe(true);
+    expect(resBack.summarizedCount).toBe(1);
+    const remainingBack = await store.listMessages(sesBack.id, { onlyUncompacted: true });
+    expect(remainingBack.map((m) => m.id)).toEqual(['tb_2', 'tb_3', 'tb_4', 'tb_5']);
+
+    // Case 2: No earlier non-tied message, so advancing skips tool(1005) and keeps assistant(1010)
+    const sesAdv = await store.createSession({
+      id: 'ses_tie_adv',
+      appId: 'app1',
+      assistantId: 'ast1',
+      externalUserId: 'u1',
+      createdAt: new Date(t0),
+      updatedAt: new Date(t0),
+    });
+    await store.createMessages([
+      {
+        id: 'ta_1',
+        appId: 'app1',
+        sessionId: sesAdv.id,
+        role: 'user',
+        content: [{ type: 'text', text: 'Run list' }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'ta_2',
+        appId: 'app1',
+        sessionId: sesAdv.id,
+        role: 'assistant',
+        content: [],
+        toolCalls: [{ id: 'tc_ta', name: 'taskflow.list', arguments: {} }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'ta_3',
+        appId: 'app1',
+        sessionId: sesAdv.id,
+        role: 'tool',
+        toolCallId: 'tc_ta',
+        toolName: 'taskflow.list',
+        content: [{ type: 'text', text: '[]' }],
+        createdAt: new Date(t0 + 1005),
+      },
+      {
+        id: 'ta_4',
+        appId: 'app1',
+        sessionId: sesAdv.id,
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Done' }],
+        createdAt: new Date(t0 + 1010),
+      },
+    ]);
+
+    const resAdv = await maybeCompactSession(store, sesAdv, summaryChat, {
+      threshold: 2,
+      keepRecentMessages: 2,
+    });
+    expect(resAdv.compacted).toBe(true);
+    expect(resAdv.summarizedCount).toBe(3);
+    const remainingAdv = await store.listMessages(sesAdv.id, { onlyUncompacted: true });
+    expect(remainingAdv.map((m) => m.id)).toEqual(['ta_4']);
+
+    // Case 3: All messages share a single timestamp and keepRecentMessages > 0 -> defers compaction
+    const sesAllTied = await store.createSession({
+      id: 'ses_all_tied',
+      appId: 'app1',
+      assistantId: 'ast1',
+      externalUserId: 'u1',
+      createdAt: new Date(t0),
+      updatedAt: new Date(t0),
+    });
+    await store.createMessages([
+      {
+        id: 'at_1',
+        appId: 'app1',
+        sessionId: sesAllTied.id,
+        role: 'user',
+        content: [{ type: 'text', text: '1' }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'at_2',
+        appId: 'app1',
+        sessionId: sesAllTied.id,
+        role: 'assistant',
+        content: [{ type: 'text', text: '2' }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'at_3',
+        appId: 'app1',
+        sessionId: sesAllTied.id,
+        role: 'user',
+        content: [{ type: 'text', text: '3' }],
+        createdAt: new Date(t0 + 1000),
+      },
+      {
+        id: 'at_4',
+        appId: 'app1',
+        sessionId: sesAllTied.id,
+        role: 'assistant',
+        content: [{ type: 'text', text: '4' }],
+        createdAt: new Date(t0 + 1000),
+      },
+    ]);
+
+    const resDefer = await maybeCompactSession(store, sesAllTied, summaryChat, {
+      threshold: 2,
+      keepRecentMessages: 2,
+    });
+    expect(resDefer.compacted).toBe(false);
+    expect(resDefer.summarizedCount).toBe(0);
+    expect(await store.countMessages(sesAllTied.id, { onlyUncompacted: true })).toBe(4);
+  });
+
+  it('redacts upstreamAuth secrets from rethrown errors when executeTool throws unexpectedly in confirmApproval', async () => {
+    const tools: EffectiveTool[] = [
+      {
+        name: 'taskflow.create',
+        namespace: 'taskflow',
+        description: 'create',
+        inputSchema: { type: 'object', properties: {} },
+        policy: 'confirm',
+        tags: [],
+        sourceType: 'api',
+        sourceId: 's1',
+        ownerAppId: null,
+      },
+    ];
+
+    const paused = await runAgentTurn({
+      store,
+      appId: 'app1',
+      sessionId: 'ses_redact_err',
+      externalUserId: 'u1',
+      chatProvider: makeChatProvider(
+        vi.fn().mockResolvedValueOnce({
+          content: '',
+          toolCalls: [{ id: 'tc_sec', name: 'taskflow.create', arguments: {} }],
+        }),
+      ),
+      tools,
+      executeTool: vi.fn(),
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'create' }] }],
+    });
+
+    const svc = new ApprovalService(store);
+    const leakedBearer = 'SUPER_SECRET_BEARER_TOKEN_123';
+    const leakedHeader = 'SECRET_HDR_VALUE_999';
+
+    let caught: Error | undefined;
+    try {
+      await svc.confirmApproval({
+        approvalId: paused.approval!.id,
+        appId: 'app1',
+        externalUserId: 'u1',
+        upstreamAuth: {
+          taskflow: {
+            bearerToken: leakedBearer,
+            headers: { 'X-Custom': leakedHeader },
+          },
+        },
+        resolveContext: async () => ({
+          chatProvider: makeChatProvider(vi.fn()),
+          tools,
+          executeTool: vi
+            .fn()
+            .mockRejectedValue(
+              new Error(`Upstream error with bearer=${leakedBearer} hdr=${leakedHeader}`),
+            ),
+        }),
+      });
+    } catch (err) {
+      caught = err as Error;
+    }
+
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught!.message).not.toContain(leakedBearer);
+    expect(caught!.message).not.toContain(leakedHeader);
+    expect(caught!.message).toContain('bearer=*** hdr=***');
+    expect(caught!.stack ?? '').not.toContain(leakedBearer);
+    expect(caught!.stack ?? '').not.toContain(leakedHeader);
+    expect((await store.getApproval(paused.approval!.id))?.status).toBe('failed');
+  });
 });
